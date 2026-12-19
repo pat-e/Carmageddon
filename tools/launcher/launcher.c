@@ -25,11 +25,15 @@
 #include <direct.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <objbase.h>
 #define MKDIR(p) _mkdir(p)
 #define ENGINE_NAME "dethrace.exe"
 #else
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define MKDIR(p) mkdir((p), 0755)
 #define ENGINE_NAME "dethrace"
@@ -53,6 +57,8 @@
 #define SAVE_SIZE 948
 #define SAVE_SLOTS 8
 #define MAX_BACKUPS 128
+
+#include "gog_import.h"
 
 /* ------------------------------------------------------------------------- */
 /* Games                                                                      */
@@ -793,6 +799,253 @@ static void open_folder(const char* path) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Native folder / file pickers & background GOG importer                     */
+/* ------------------------------------------------------------------------- */
+
+#ifndef _WIN32
+/* Runs a command with argv[] and captures its first stdout line into out.
+ * Returns 1 if command exited 0 with non-empty output, 0 if cancelled, -1 if not found. */
+static int run_picker_cmd(char* const argv[], char* out, size_t out_size) {
+    int pipefd[2];
+    pid_t pid;
+    int st = 0;
+    size_t total = 0;
+    ssize_t n;
+    if (pipe(pipefd) != 0) {
+        return -1;
+    }
+    signal(SIGCHLD, SIG_DFL);
+    pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        FILE* devnull;
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        devnull = fopen("/dev/null", "w");
+        if (devnull) {
+            dup2(fileno(devnull), STDERR_FILENO);
+            fclose(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    while (total + 1 < out_size && (n = read(pipefd[0], out + total, out_size - 1 - total)) > 0) {
+        total += (size_t)n;
+    }
+    close(pipefd[0]);
+    out[total] = '\0';
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) {
+            break;
+        }
+    }
+    if (!WIFEXITED(st) || WEXITSTATUS(st) == 127) {
+        return -1;
+    }
+    if (WEXITSTATUS(st) != 0) {
+        return 0;
+    }
+    while (total > 0 && (out[total - 1] == '\n' || out[total - 1] == '\r')) {
+        out[--total] = '\0';
+    }
+    return total > 0 ? 1 : 0;
+}
+#endif
+
+/* Returns 1 if a path was picked, 0 if cancelled, -1 if no native picker is available. */
+static int pick_gog_source(int pick_file, char* out, size_t out_size) {
+#ifdef _WIN32
+    if (pick_file) {
+        OPENFILENAMEA ofn;
+        char buf[MAX_PATH_LEN] = "";
+        memset(&ofn, 0, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = "GOG Installer (*.exe)\0*.exe\0All files (*.*)\0*.*\0";
+        ofn.lpstrFile = buf;
+        ofn.nMaxFile = (DWORD)sizeof(buf);
+        ofn.lpstrTitle = "Select GOG Carmageddon Max Pack Installer (.exe)";
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameA(&ofn)) {
+            snprintf(out, out_size, "%s", buf);
+            return 1;
+        }
+        return 0;
+    } else {
+        BROWSEINFOA bi;
+        LPITEMIDLIST pidl;
+        char buf[MAX_PATH] = "";
+        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        memset(&bi, 0, sizeof(bi));
+        bi.lpszTitle = "Select your installed GOG Carmageddon Max Pack folder";
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        pidl = SHBrowseForFolderA(&bi);
+        if (pidl) {
+            int ok = SHGetPathFromIDListA(pidl, buf) != 0;
+            CoTaskMemFree(pidl);
+            if (ok && buf[0]) {
+                snprintf(out, out_size, "%s", buf);
+                return 1;
+            }
+        }
+        return 0;
+    }
+#else
+    char tmp[MAX_PATH_LEN] = "";
+    int r;
+    if (pick_file) {
+        char* z_argv[] = {
+            "zenity", "--file-selection", "--title=Select GOG Carmageddon Max Pack Installer (.exe)",
+            "--file-filter=GOG Installer (*.exe) | *.exe *.EXE", "--file-filter=All files | *", NULL
+        };
+        char* k_argv[] = {
+            "kdialog", "--title", "Select GOG Carmageddon Max Pack Installer (.exe)",
+            "--getopenfilename", ".", "*.exe *.EXE|GOG Installer", NULL
+        };
+        r = run_picker_cmd(z_argv, tmp, sizeof(tmp));
+        if (r == -1) {
+            r = run_picker_cmd(k_argv, tmp, sizeof(tmp));
+        }
+    } else {
+        char* z_argv[] = {
+            "zenity", "--file-selection", "--directory",
+            "--title=Select installed GOG Carmageddon Max Pack folder", NULL
+        };
+        char* k_argv[] = {
+            "kdialog", "--title", "Select installed GOG Carmageddon Max Pack folder",
+            "--getexistingdirectory", ".", NULL
+        };
+        r = run_picker_cmd(z_argv, tmp, sizeof(tmp));
+        if (r == -1) {
+            r = run_picker_cmd(k_argv, tmp, sizeof(tmp));
+        }
+    }
+    if (r == 1) {
+        snprintf(out, out_size, "%s", tmp);
+    }
+    return r;
+#endif
+}
+
+typedef struct {
+    SDL_mutex* lock;
+    SDL_Thread* thread;
+    int open;
+    int running;
+    int done;
+    int ok;
+    float progress;
+    nk_bool apply_wasd;
+    nk_bool fill_splat_music;
+    int no_picker_hint;
+    char source_path[MAX_PATH_LEN];
+    char stage[256];
+    char result_msg[512];
+} GogUi;
+
+static void gog_ui_progress_cb(void* user, float progress, const char* stage) {
+    GogUi* ui = (GogUi*)user;
+    SDL_LockMutex(ui->lock);
+    ui->progress = progress;
+    snprintf(ui->stage, sizeof(ui->stage), "%s", stage ? stage : "");
+    SDL_UnlockMutex(ui->lock);
+}
+
+static int gog_ui_worker(void* user) {
+    GogUi* ui = (GogUi*)user;
+    GogImportOptions opt;
+    GogImportResult res;
+    char src_copy[MAX_PATH_LEN];
+
+    SDL_LockMutex(ui->lock);
+    snprintf(src_copy, sizeof(src_copy), "%s", ui->source_path);
+    opt.apply_wasd = ui->apply_wasd ? 1 : 0;
+    opt.fill_splat_music = ui->fill_splat_music ? 1 : 0;
+    SDL_UnlockMutex(ui->lock);
+
+    opt.source = src_copy;
+    opt.dest_root = g_root;
+    opt.app_root = g_root;
+    opt.progress_cb = gog_ui_progress_cb;
+    opt.progress_user = ui;
+
+    gog_import_run(&opt, &res);
+
+    SDL_LockMutex(ui->lock);
+    ui->ok = res.ok;
+    ui->progress = res.ok ? 1.0f : ui->progress;
+    snprintf(ui->result_msg, sizeof(ui->result_msg), "%s", res.message);
+    ui->running = 0;
+    ui->done = 1;
+    SDL_UnlockMutex(ui->lock);
+    return 0;
+}
+
+static void gog_cli_progress_cb(void* user, float progress, const char* stage) {
+    (void)user;
+    printf("[%3d%%] %s\n", (int)(progress * 100.0f + 0.5f), stage ? stage : "");
+    fflush(stdout);
+}
+
+static int run_cli_import(int argc, char** argv) {
+    GogImportOptions opt;
+    GogImportResult res;
+    const char* source = NULL;
+    const char* dest = g_root;
+    int apply_wasd = 1;
+    int fill_splat = 1;
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--import-gog") == 0 && i + 1 < argc) {
+            source = argv[++i];
+        } else if (strcmp(argv[i], "--dest") == 0 && i + 1 < argc) {
+            dest = argv[++i];
+        } else if (strcmp(argv[i], "--no-wasd") == 0) {
+            apply_wasd = 0;
+        } else if (strcmp(argv[i], "--no-fill-splat-music") == 0) {
+            fill_splat = 0;
+        } else {
+            fprintf(stderr, "Usage: %s --import-gog SOURCE [--dest DIR] [--no-wasd] [--no-fill-splat-music]\n", argv[0]);
+            return 2;
+        }
+    }
+    if (!source) {
+        fprintf(stderr, "Usage: %s --import-gog SOURCE [--dest DIR] [--no-wasd] [--no-fill-splat-music]\n", argv[0]);
+        return 2;
+    }
+    opt.source = source;
+    opt.dest_root = dest;
+    opt.app_root = g_root;
+    opt.apply_wasd = apply_wasd;
+    opt.fill_splat_music = fill_splat;
+    opt.progress_cb = gog_cli_progress_cb;
+    opt.progress_user = NULL;
+    gog_import_run(&opt, &res);
+    if (res.ok) {
+        printf("%s\n", res.message);
+        return 0;
+    }
+    fprintf(stderr, "Error: %s\n", res.message);
+    return 1;
+}
+
+static void check_data_ok(char data_ok[2]) {
+    int i;
+    for (i = 0; i < 2; i++) {
+        char base[MAX_PATH_LEN], probe[MAX_PATH_LEN];
+        path_join(base, sizeof(base), g_root, GAMES[i].data_dir);
+        path_join(probe, sizeof(probe), base, "DATA/GENERAL.TXT");
+        data_ok[i] = (char)file_exists(probe);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* UI                                                                         */
 /* ------------------------------------------------------------------------- */
 
@@ -973,16 +1226,22 @@ int main(int argc, char** argv) {
     int confirm = CONFIRM_NONE;
     char confirm_target[128] = "";
     char data_ok[2];
+    GogUi gog;
     int i;
 
-    (void)argc;
     find_root(argv[0]);
-    settings_load(&settings);
-    for (i = 0; i < 2; i++) {
-        char p[MAX_PATH_LEN];
-        path_join(p, sizeof(p), g_root, GAMES[i].data_dir);
-        data_ok[i] = (char)is_dir(p);
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--import-gog") == 0) {
+            return run_cli_import(argc, argv);
+        }
     }
+
+    memset(&gog, 0, sizeof(gog));
+    gog.apply_wasd = nk_true;
+    gog.fill_splat_music = nk_true;
+
+    settings_load(&settings);
+    check_data_ok(data_ok);
     if (!data_ok[0] && data_ok[1]) {
         g_game = 1;
     }
@@ -993,6 +1252,8 @@ int main(int argc, char** argv) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    gog.lock = SDL_CreateMutex();
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
     {
         /* Tall enough for every setting without scrolling, but never taller than the usable screen
            (the settings panel scrolls if it has to). */
@@ -1051,16 +1312,58 @@ int main(int argc, char** argv) {
     while (running) {
         SDL_Event evt;
         int ww, wh;
+        int imp_running, imp_done, imp_ok;
+        float imp_progress;
+        char imp_stage[256], imp_result[512];
+
+        SDL_LockMutex(gog.lock);
+        imp_running = gog.running;
+        imp_done = gog.done;
+        imp_ok = gog.ok;
+        imp_progress = gog.progress;
+        snprintf(imp_stage, sizeof(imp_stage), "%s", gog.stage);
+        snprintf(imp_result, sizeof(imp_result), "%s", gog.result_msg);
+        if (gog.done) {
+            gog.done = 0;
+        }
+        SDL_UnlockMutex(gog.lock);
+
+        if (imp_done && gog.thread) {
+            SDL_WaitThread(gog.thread, NULL);
+            gog.thread = NULL;
+            check_data_ok(data_ok);
+            if (!data_ok[g_game] && data_ok[1 - g_game]) {
+                g_game = 1 - g_game;
+            }
+            refresh();
+            status(!imp_ok, "%s", imp_result);
+        }
+
         nk_input_begin(ctx);
         /* Process events, but end the frame after a mouse button change so a quick
          * press+release is not merged into one frame (Nuklear would miss the click). */
-        if (SDL_WaitEventTimeout(&evt, 250)) {
+        if (SDL_WaitEventTimeout(&evt, imp_running ? 50 : 250)) {
             do {
                 if (evt.type == SDL_QUIT) {
                     running = 0;
                 }
+                if (evt.type == SDL_DROPFILE && evt.drop.file) {
+                    if (!imp_running) {
+                        snprintf(gog.source_path, sizeof(gog.source_path), "%s", evt.drop.file);
+                        gog.result_msg[0] = '\0';
+                        gog.no_picker_hint = 0;
+                        gog.open = 1;
+                    }
+                    SDL_free(evt.drop.file);
+                }
                 if (evt.type == SDL_KEYDOWN && evt.key.keysym.sym == SDLK_ESCAPE && confirm == CONFIRM_NONE && !naming) {
-                    running = 0;
+                    if (gog.open) {
+                        if (!imp_running) {
+                            gog.open = 0;
+                        }
+                    } else {
+                        running = 0;
+                    }
                 }
                 nk_sdl_handle_event(&evt);
                 if (evt.type == SDL_MOUSEBUTTONDOWN || evt.type == SDL_MOUSEBUTTONUP) {
@@ -1074,16 +1377,37 @@ int main(int argc, char** argv) {
         if (nk_begin(ctx, "main", nk_rect(0, 0, (float)ww, (float)wh), NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_BACKGROUND)) {
             struct nk_rect region = nk_window_get_content_region(ctx);
             float used;
+            static const float hdr_ratio[] = { 0.72f, 0.28f };
             static const float top_ratio[] = { 0.25f, 0.25f, 0.5f };
             static const float col_ratio[] = { 0.40f, 0.60f };
 
             /* Header */
-            nk_layout_row_dynamic(ctx, 42, 1);
+            nk_layout_row(ctx, NK_DYNAMIC, 42, 2, hdr_ratio);
             nk_style_push_font(ctx, &g_font_title->handle);
             nk_label_colored(ctx, "CARMAGEDDON", NK_TEXT_LEFT, COL_RED);
             nk_style_pop_font(ctx);
+            {
+                struct nk_style_button bstyle = ctx->style.button;
+                const char* imp_label = (!data_ok[0] || !data_ok[1]) ? "Import GOG data..." : "Re-import GOG data...";
+                if (!data_ok[0] || !data_ok[1]) {
+                    bstyle.normal = nk_style_item_color(nk_rgba(170, 28, 22, 255));
+                    bstyle.hover = nk_style_item_color(nk_rgba(205, 40, 32, 255));
+                    bstyle.active = nk_style_item_color(nk_rgba(130, 20, 16, 255));
+                    bstyle.text_normal = nk_rgba(255, 255, 255, 255);
+                    bstyle.text_hover = nk_rgba(255, 255, 255, 255);
+                }
+                if (nk_button_label_styled(ctx, &bstyle, imp_label)) {
+                    gog.open = 1;
+                    gog.no_picker_hint = 0;
+                }
+            }
             nk_layout_row_dynamic(ctx, 18, 1);
-            small_label(ctx, "Max Pack  -  native launcher (dethrace)", COL_GREY);
+            if (!data_ok[0] && !data_ok[1]) {
+                small_label(ctx, "Game data not installed yet  -  click \"Import GOG data...\" or drag & drop your GOG Max Pack folder / .exe here",
+                    COL_RED);
+            } else {
+                small_label(ctx, "Max Pack  -  native launcher (dethrace)", COL_GREY);
+            }
             nk_layout_row_dynamic(ctx, 6, 1);
             nk_spacing(ctx, 1);
 
@@ -1102,7 +1426,8 @@ int main(int argc, char** argv) {
                 snprintf(label, sizeof(label), "PLAY %s", g_game == 0 ? "CARMAGEDDON" : "SPLAT PACK");
                 if (play_button(ctx, label)) {
                     if (!data_ok[g_game]) {
-                        status(1, "Game data folder %s is missing.", GAMES[g_game].data_dir);
+                        status(1, "Game data folder %s is missing. Import it from your GOG Max Pack copy.", GAMES[g_game].data_dir);
+                        gog.open = 1;
                     } else if (launch_game(g_game)) {
                         running = 0;
                     }
@@ -1360,6 +1685,112 @@ int main(int argc, char** argv) {
                     confirm = CONFIRM_NONE;
                 }
             }
+
+            /* GOG Import dialog */
+            if (gog.open && confirm == CONFIRM_NONE) {
+                float pw = (float)(ww - 60 < 640 ? ww - 60 : 640);
+                float ph = 370;
+                struct nk_rect r = nk_rect((ww - pw) / 2 - ctx->style.window.padding.x,
+                    (wh - ph) / 2 - ctx->style.window.padding.y, pw, ph);
+                if (nk_popup_begin(ctx, NK_POPUP_STATIC, "Import Carmageddon Max Pack (GOG)",
+                        NK_WINDOW_BORDER | NK_WINDOW_TITLE | NK_WINDOW_NO_SCROLLBAR, r)) {
+                    static const float r_browse[] = { 0.5f, 0.5f };
+                    static const float r_btns[] = { 0.65f, 0.35f };
+                    nk_size prog_val = (nk_size)(imp_progress * 1000.0f);
+
+                    nk_layout_row_dynamic(ctx, 18, 1);
+                    small_label(ctx, "Point to your installed GOG Max Pack folder (e.g. GOG Games/Carmageddon Max Pack)", COL_TEXT);
+                    nk_layout_row_dynamic(ctx, 18, 1);
+                    small_label(ctx, "or the GOG offline .exe installer (requires innoextract). Drag & drop also works.", COL_GREY);
+
+                    nk_layout_row_dynamic(ctx, 6, 1);
+                    nk_spacing(ctx, 1);
+                    nk_layout_row_dynamic(ctx, 30, 1);
+                    nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, gog.source_path, sizeof(gog.source_path),
+                        nk_filter_default);
+
+                    nk_layout_row(ctx, NK_DYNAMIC, 28, 2, r_browse);
+                    if (nk_button_label(ctx, "Browse GOG folder...") && !imp_running) {
+                        int picked = pick_gog_source(0, gog.source_path, sizeof(gog.source_path));
+                        gog.no_picker_hint = (picked == -1);
+                        if (picked == 1) {
+                            gog.result_msg[0] = '\0';
+                        }
+                    }
+                    if (nk_button_label(ctx, "Browse GOG .exe installer...") && !imp_running) {
+                        int picked = pick_gog_source(1, gog.source_path, sizeof(gog.source_path));
+                        gog.no_picker_hint = (picked == -1);
+                        if (picked == 1) {
+                            gog.result_msg[0] = '\0';
+                        }
+                    }
+                    if (gog.no_picker_hint) {
+                        nk_layout_row_dynamic(ctx, 16, 1);
+                        small_label(ctx, "No file dialog found (install zenity/kdialog), paste the path above or drag & drop here.", COL_GREY);
+                    }
+
+                    nk_layout_row_dynamic(ctx, 6, 1);
+                    nk_spacing(ctx, 1);
+                    nk_layout_row_dynamic(ctx, 24, 1);
+                    nk_checkbox_label(ctx, "Apply WASD keyboard controls (keeps *.numpad-orig backup)", &gog.apply_wasd);
+                    nk_layout_row_dynamic(ctx, 24, 1);
+                    nk_checkbox_label(ctx, "Fill Splat Pack's silent music slots (Tracks 5-8) from Carmageddon",
+                        &gog.fill_splat_music);
+
+                    nk_layout_row_dynamic(ctx, 8, 1);
+                    nk_spacing(ctx, 1);
+                    if (imp_running) {
+                        nk_layout_row_dynamic(ctx, 18, 1);
+                        small_label(ctx, imp_stage[0] ? imp_stage : "Importing...", COL_TEXT);
+                        nk_layout_row_dynamic(ctx, 20, 1);
+                        nk_progress(ctx, &prog_val, 1000, NK_FIXED);
+                    } else if (imp_result[0]) {
+                        nk_layout_row_dynamic(ctx, 36, 1);
+                        nk_style_push_font(ctx, &g_font_small->handle);
+                        nk_label_colored_wrap(ctx, imp_result, imp_ok ? COL_GREEN : COL_RED);
+                        nk_style_pop_font(ctx);
+                    } else {
+                        nk_layout_row_dynamic(ctx, 36, 1);
+                        small_label(ctx, "Only DATA/ (incl. cutscenes from *.GOG) and MUSIC/ are copied. Existing saves are kept.",
+                            COL_GREY);
+                    }
+
+                    nk_layout_row_dynamic(ctx, 8, 1);
+                    nk_spacing(ctx, 1);
+                    nk_layout_row(ctx, NK_DYNAMIC, 34, 2, r_btns);
+                    if (imp_running) {
+                        nk_label_colored(ctx, "Importing, please wait...", NK_TEXT_LEFT, COL_GREY);
+                        nk_spacing(ctx, 1);
+                    } else {
+                        if (play_button(ctx, "IMPORT GAME DATA")) {
+                            if (gog.source_path[0] == '\0') {
+                                SDL_LockMutex(gog.lock);
+                                gog.ok = 0;
+                                snprintf(gog.result_msg, sizeof(gog.result_msg),
+                                    "Please enter or browse to your GOG Max Pack folder or .exe installer first.");
+                                SDL_UnlockMutex(gog.lock);
+                            } else {
+                                SDL_LockMutex(gog.lock);
+                                gog.running = 1;
+                                gog.done = 0;
+                                gog.ok = 0;
+                                gog.progress = 0.0f;
+                                snprintf(gog.stage, sizeof(gog.stage), "Starting import...");
+                                gog.result_msg[0] = '\0';
+                                SDL_UnlockMutex(gog.lock);
+                                gog.thread = SDL_CreateThread(gog_ui_worker, "gog_import", &gog);
+                            }
+                        }
+                        if (nk_button_label(ctx, "Close")) {
+                            gog.open = 0;
+                            nk_popup_close(ctx);
+                        }
+                    }
+                    nk_popup_end(ctx);
+                } else if (!imp_running) {
+                    gog.open = 0;
+                }
+            }
         }
         nk_end(ctx);
 
@@ -1369,6 +1800,12 @@ int main(int argc, char** argv) {
         SDL_RenderPresent(renderer);
     }
 
+    if (gog.thread) {
+        SDL_WaitThread(gog.thread, NULL);
+    }
+    if (gog.lock) {
+        SDL_DestroyMutex(gog.lock);
+    }
     nk_sdl_shutdown();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(win);

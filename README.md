@@ -6,6 +6,84 @@ open-source rebuild of the game's engine. It replaces the original DOS program a
 original game data. The folder is self-contained: you can move it anywhere or copy it to a
 Windows PC as-is.
 
+**No copyrighted game assets are included in this repository.** You need your own copy of
+**Carmageddon Max Pack** (available DRM-free on [GOG.com](https://www.gog.com/game/carmageddon_max_pack)),
+and can import the required files in one step using either the built-in launcher importer or
+the Python helper script below.
+
+## Getting the game data (GOG Max Pack)
+
+1. **Get the game:** Buy and download **Carmageddon Max Pack** from
+   [GOG.com](https://www.gog.com/game/carmageddon_max_pack) (one purchase includes both
+   Carmageddon and the Splat Pack). You can use either:
+   - an **installed GOG folder** (e.g. `C:\GOG Games\Carmageddon Max Pack` from GOG Galaxy or
+     the GOG installer), or
+   - the **GOG offline `.exe` installer** (`setup_carmageddon_max_pack_*.exe`).
+
+2. **Import the data** (choose whichever option you prefer):
+
+   **Option A — Built into the launcher (Linux and Windows)**
+   1. Start `./Carmageddon-Launcher` (Linux) or `Carmageddon-Launcher.exe` (Windows).
+   2. Click **Import GOG data…** in the top right (or **drag and drop** your GOG folder or
+      `.exe` installer straight onto the launcher window).
+   3. Browse to your installed GOG Max Pack folder (no extra tools needed on either OS) or
+      the offline `.exe` installer (uses `innoextract` — see below), leave the checkboxes as
+      desired, and click **IMPORT GAME DATA**.
+
+   **Option B — Python helper script**
+   ```sh
+   python3 tools/import_gog.py /path/to/setup_carmageddon_max_pack_1.0_gog_....exe
+   # or with an already-installed GOG folder:
+   python3 tools/import_gog.py "/path/to/Carmageddon Max Pack"
+   ```
+   Optional flags:
+   - `--no-wasd` — keep the original 1997 numpad controls instead of switching to WASD.
+   - `--no-fill-splat-music` — keep only Splat Pack's 3 unique tracks instead of filling its
+     4 silent stub slots (`Track05–08.ogg`) from Carmageddon.
+   - `--dest DIR` — write `data/` into another folder.
+   - `--verify` — check that `data/carmageddon` and `data/splatpack` have all required files,
+     cutscenes and music tracks.
+
+   *(The launcher also supports headless CLI import:
+   `./Carmageddon-Launcher --import-gog /path/to/gog-source`.)*
+
+### What the importer does
+
+- Copies **only** the `DATA/` and `MUSIC/` assets that dethrace needs into
+  `data/carmageddon/` and `data/splatpack/`. All DOS executables, DOSBox, Glide drivers and
+  disc images are left behind.
+- Extracts all 11 cutscene videos (`DATA/CUTSCENE/*.SMK`) and default keymaps directly from
+  GOG's `GAME.GOG` and `SPLAT.GOG` disc images (no mounting or admin rights needed), skipping
+  the blank CD-only `PATHS.TXT` placeholder in `GAME.GOG` that would otherwise trigger
+  *"Can't find the Carmageddon CD"*.
+- Copies all 7 Ogg Vorbis music tracks (`Track02–08.ogg`) for Carmageddon and Splat Pack's 3
+  tracks (`Track02–04.ogg`), skipping GOG's 4–6 second silent stub tracks (`Track09.ogg` and
+  Splat Pack's `Track05–08.ogg`). By default, Splat Pack's 4 silent slots are filled from
+  Carmageddon's `Track05–08.ogg` so both games have a full 7-track soundtrack.
+- Optionally switches `KEYMAP_0.TXT` and `DKEYMAP0.TXT` to WASD (keeping `*.numpad-orig`
+  backups).
+- Creates empty `DATA/SAVEGAME/` folders and **never overwrites existing save files** if you
+  re-import later.
+
+### Unpacking the `.exe` installer directly (`innoextract`)
+
+- **Using an installed GOG folder** requires no extra software at all (recommended on Windows
+  if you install via GOG Galaxy or run the GOG installer once).
+- **Pointing directly at `setup_carmageddon_max_pack_*.exe`** uses
+  [innoextract](https://constexpr.org/innoextract/) to unpack the Inno Setup archive cleanly
+  without Wine or Windows:
+  - Debian / Ubuntu: `sudo apt install innoextract`
+  - Arch / CachyOS: `sudo pacman -S innoextract`
+  - Fedora: `sudo dnf install innoextract`
+  - Windows: either install the game via GOG first and select the installed folder, or place
+    `innoextract.exe` next to `Carmageddon-Launcher.exe`.
+
+### Verifying or troubleshooting the import
+
+Run `python3 tools/import_gog.py --verify` to confirm both games report `11 cutscenes, 7 music tracks`.
+If something looks off (missing videos or music), re-running the importer over the same folder
+is safe and preserves your saves.
+
 ## Starting the game
 
 The easiest way is the **launcher**:
@@ -18,6 +96,7 @@ The easiest way is the **launcher**:
 ![launcher](tools/launcher/screenshot.png)
 
 The launcher lets you:
+- **import the game data** from a GOG Max Pack folder or `.exe` installer (drag & drop works too).
 - pick **Carmageddon** or **Splat Pack** and press **PLAY**. The launcher closes and the game starts.
 - change the most useful **settings** with toggles. They are saved straight to `dethrace.ini` and
   apply to both games.
@@ -175,9 +254,9 @@ Carmageddon/
 ├── dethrace                             game engine (Linux)
 ├── dethrace.exe, SDL2.dll               game engine (Windows)
 ├── dethrace.ini                         settings
-├── data/carmageddon/                    original game: DATA/ (incl. SAVEGAME/), MUSIC/
-├── data/splatpack/                      Splat Pack:    DATA/ (incl. SAVEGAME/), MUSIC/
-├── saves/                               save-game backups made by the launcher
+├── data/carmageddon/                    original game: DATA/ (incl. SAVEGAME/), MUSIC/  (created by importer, not in git)
+├── data/splatpack/                      Splat Pack:    DATA/ (incl. SAVEGAME/), MUSIC/  (created by importer, not in git)
+├── saves/                               save-game backups made by the launcher          (not in git)
 ├── source/                              dethrace source code
 └── tools/                               build script, launcher source, helper scripts
 ```
@@ -196,14 +275,19 @@ Carmageddon/
 
 ## What was changed compared to the original release
 
-- **Music:** the CD audio tracks were extracted from the original disc images and converted
-  to Ogg Vorbis (`data/*/MUSIC/Track02–08.ogg`). dethrace only plays Vorbis, not Opus.
-- **Videos:** the cutscene videos (`DATA/CUTSCENE/*.SMK`) were copied from the disc images.
-- **3dfx fix:** `data/carmageddon/DATA/RACES/VOODOO.TXT` (from the 1997 3dfx patch) was
-  obfuscated with a different scheme from the rest of the DOS data. That crashed every race in
-  3dfx mode. The file was re-encoded; the original is kept as `VOODOO.TXT.method1-orig`.
-- **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` were changed from the numpad
-  layout to the WASD layout above. The originals are kept as `*.numpad-orig`.
+- **Music:** Ogg Vorbis tracks (`data/*/MUSIC/Track02–08.ogg`) are imported directly from the
+  GOG Max Pack (with Splat Pack's 4 silent stub slots filled from Carmageddon by default).
+  For raw BIN/CUE CD rips, `tools/cue_extract.py` can extract and convert audio tracks to
+  Vorbis (dethrace only plays Vorbis, not Opus).
+- **Videos:** the cutscene videos (`DATA/CUTSCENE/*.SMK`) are extracted automatically from
+  GOG's `GAME.GOG` and `SPLAT.GOG` disc images.
+- **3dfx fix (non-GOG CD installs):** on mixed DOS + 1997 3dfx-patch installs where
+  `DATA/RACES/VOODOO.TXT` uses a different obfuscation scheme from the rest of the files,
+  `tools/carma_txt.py` can re-encode it. On the GOG Max Pack this is not needed because all
+  Carmageddon `.TXT` files already use the same scheme.
+- **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` can be switched from the
+  numpad layout to the WASD layout above (done automatically during import unless disabled;
+  the originals are kept as `*.numpad-orig`).
 - **dethrace code (10 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
@@ -242,20 +326,91 @@ Carmageddon/
 ## Rebuilding
 
 ```sh
-tools/build-all.sh           # Linux + Windows
+tools/build-all.sh           # MSYS2 on Windows: Windows | Linux: Linux + Windows
 tools/build-all.sh linux     # only Linux
-tools/build-all.sh windows   # only Windows
+tools/build-all.sh windows   # only Windows (native in MSYS2, or cross-compiled on Linux)
 ```
 
-It builds dethrace and the launcher and copies the results into this folder.
+It builds dethrace and the launcher and copies the results into this folder. On a fresh clone
+(when `source/` does not exist yet), `build-all.sh` automatically clones `dethrace` v0.11.0
+(including the BRender submodule) and applies `tools/dethrace-local-changes.patch` and
+`tools/brender-local-changes.patch`.
 
-- **Linux** needs `cmake`, `gcc` and SDL2 (Arch/CachyOS: `sdl2-compat`; Debian/Ubuntu:
-  `libsdl2-dev`).
-- **Windows** is cross-compiled on Linux with MinGW-w64 (Arch/CachyOS: `mingw-w64-gcc`;
-  Debian/Ubuntu: `gcc-mingw-w64-x86-64`).
-  The Windows SDL2 development files (official SDL 2.32.10 MinGW release,
-  `SDL2-devel-2.32.10-mingw.tar.gz`, unpacked) go in `tools/windows/sdl2/`. That folder is
-  not in git (89 MB); download it again if it's missing. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
+### Build dependencies
+
+#### Windows (MSYS2 — recommended)
+
+Install [MSYS2](https://www.msys2.org/) and open the **MSYS2 UCRT64** terminal (do not use the
+plain `MSYS` shell):
+
+```sh
+pacman -S --needed \
+  mingw-w64-ucrt-x86_64-gcc \
+  mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-SDL2 \
+  git perl
+```
+
+*(If you prefer the `MINGW64` environment instead of `UCRT64`, replace `ucrt-x86_64` with
+`x86_64` in the package names above.)*
+
+Then run:
+
+```sh
+tools/build-all.sh
+```
+
+`build-all.sh` automatically detects MSYS2, builds `dethrace.exe` and
+`Carmageddon-Launcher.exe` (statically linking `libgcc`), and copies `SDL2.dll` from MSYS2
+into the package root.
+
+#### Debian / Ubuntu (Linux)
+
+```sh
+# Linux native build (tools/build-all.sh linux)
+sudo apt install build-essential cmake git perl libsdl2-dev libgl-dev
+
+# Optional: unpack GOG .exe installers directly
+sudo apt install innoextract python3
+```
+
+#### Arch Linux / CachyOS (Linux)
+
+```sh
+# Linux native build (tools/build-all.sh linux)
+sudo pacman -S base-devel cmake git perl sdl2-compat libglvnd
+
+# Optional: unpack GOG .exe installers directly
+sudo pacman -S innoextract python
+```
+
+#### Optional: cross-compiling Windows binaries from Linux
+
+If you don't have a Windows/MSYS2 machine handy, `tools/build-all.sh windows` also supports
+cross-compiling on Linux using MinGW-w64 (`sudo apt install gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64`
+on Debian/Ubuntu, or `sudo pacman -S mingw-w64-gcc` on Arch/CachyOS) plus the official SDL2
+MinGW development archive unpacked into `tools/windows/sdl2/` (not tracked in git):
+
+```sh
+mkdir -p tools/windows/sdl2
+curl -L https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz \
+  | tar -xz --strip-components=1 -C tools/windows/sdl2
+```
+
+The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
+
+### Packaging a release (without game data)
+
+To build clean `.tar.gz` and `.zip` release archives (binaries, launcher, scripts, `README.md`,
+`tools/import_gog.py`, and license files — with **no** `data/`, `saves/`, or GOG installer):
+
+```sh
+tools/make-release.sh              # rebuilds Linux + Windows and writes dist/
+tools/make-release.sh --no-build   # packages already-built binaries into dist/
+```
+
+### Updating dethrace
 
 `source/` is a git checkout of dethrace v0.11.0 with the ten local changes applied
 (`git diff` shows them; they are also committed on the `local-patches` branch). The widescreen
@@ -268,8 +423,10 @@ To move to a newer dethrace, check it out and run
 
 | File | Purpose |
 |---|---|
+| `tools/import_gog.py` | Import Carmageddon + Splat Pack assets from a GOG `.exe` installer or installed folder, and verify `data/` |
 | `tools/build-all.sh` | Rebuild dethrace and the launcher for Linux and Windows |
-| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, DejaVu Sans font built in) |
+| `tools/make-release.sh` | Build and package clean, asset-free `.tar.gz` and `.zip` archives into `dist/` for GitHub Releases |
+| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, built-in GOG importer in `gog_import.h`, DejaVu Sans font) |
 | `tools/windows/` | Windows cross-compile toolchain file and SDL2 for MinGW |
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
@@ -279,7 +436,13 @@ To move to a newer dethrace, check it out and run
 
 ## Legal
 
-dethrace is public domain; its source may only be used non-commercially, and only with game
-data from an owned copy of Carmageddon. The game data is copyrighted by its owners.
-The launcher uses SDL2 (zlib license), Nuklear (public domain / MIT) and the DejaVu fonts
-(free license, see `tools/launcher/vendor/LICENSE-DejaVu`).
+- **No original game assets are included in this repository.** All Carmageddon and Splat Pack
+  data files (graphics, models, textures, sounds, music, videos, and level/text data) remain
+  copyrighted by their respective owners and must be supplied from a legally owned copy of the
+  game (such as [Carmageddon Max Pack on GOG.com](https://www.gog.com/game/carmageddon_max_pack)).
+- This project is an unofficial fan/community setup and is not affiliated with or endorsed by
+  Stainless Games, Interplay, THQ Nordic, or GOG.
+- **dethrace** (`source/`) is licensed under the **GNU General Public License v3.0** (see
+  `source/LICENSE`).
+- The **launcher** uses SDL2 (zlib license), Nuklear (public domain / MIT), and the DejaVu
+  fonts (free license, see `tools/launcher/vendor/LICENSE-DejaVu`).

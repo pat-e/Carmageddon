@@ -1,12 +1,18 @@
 #!/bin/sh
-# Rebuilds everything and copies the results into the package folder:
-#   dethrace            + Carmageddon-Launcher      (Linux)
-#   dethrace.exe        + Carmageddon-Launcher.exe  + SDL2.dll  (Windows 10+, 64-bit)
+# Rebuilds dethrace and the launcher and copies the results into the package folder:
+#   Linux:   dethrace      + Carmageddon-Launcher
+#   Windows: dethrace.exe  + Carmageddon-Launcher.exe  + SDL2.dll
 #
-# Needs: cmake, gcc, SDL2 (Linux), and for Windows the mingw-w64-gcc package.
-# Usage:  tools/build-all.sh            (both)
-#         tools/build-all.sh linux      (Linux only)
-#         tools/build-all.sh windows    (Windows only)
+# Supported environments:
+#   - Windows (MSYS2 UCRT64 / MINGW64 shell): builds Windows binaries natively.
+#   - Linux: builds Linux binaries natively, and can also cross-compile Windows
+#            binaries with mingw-w64 if tools/windows/sdl2/ is present.
+#
+# Usage:
+#   tools/build-all.sh            # MSYS2: windows | Linux: linux + windows
+#   tools/build-all.sh linux      # Linux native only
+#   tools/build-all.sh windows    # Windows (native on MSYS2, cross-compile on Linux)
+#   tools/build-all.sh all        # Linux + Windows (Linux host)
 set -eu
 
 tools=$(dirname "$(readlink -f "$0")")
@@ -14,11 +20,39 @@ root=$(dirname "$tools")
 src="$root/source"
 sdl_win="$tools/windows/sdl2/x86_64-w64-mingw32"
 jobs=$(nproc 2>/dev/null || echo 4)
-what=${1:-all}
+
+is_msys2=0
+case "$(uname -s)" in
+    MINGW*|MSYS*) is_msys2=1 ;;
+esac
+
+if [ "$is_msys2" -eq 1 ]; then
+    what=${1:-windows}
+else
+    what=${1:-all}
+fi
 
 CFLAGS_LAUNCHER="-O2 -Wall -Wno-unused-function -Wno-format-truncation"
+DETHRACE_REPO="https://github.com/dethrace-labs/dethrace.git"
+DETHRACE_TAG="v0.11.0"
+
+ensure_source() {
+    if [ -f "$src/CMakeLists.txt" ]; then
+        return 0
+    fi
+    echo "== Fetching dethrace ($DETHRACE_TAG) and applying local patches"
+    git clone --depth 1 --branch "$DETHRACE_TAG" --recurse-submodules --shallow-submodules \
+        "$DETHRACE_REPO" "$src"
+    git -C "$src" apply "$tools/dethrace-local-changes.patch"
+    git -C "$src/lib/BRender-v1.3.2" apply "$tools/brender-local-changes.patch"
+}
 
 build_linux() {
+    if [ "$is_msys2" -eq 1 ]; then
+        echo "error: Linux binaries must be built on Linux (you are in MSYS2)." >&2
+        exit 1
+    fi
+    ensure_source
     echo "== Linux: dethrace"
     cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
     cmake --build "$src/build" -j "$jobs"
@@ -30,24 +64,77 @@ build_linux() {
         $(sdl2-config --cflags --libs) -lm
 }
 
-build_windows() {
-    echo "== Windows: dethrace.exe"
+build_windows_msys2() {
+    if [ -z "${MINGW_PREFIX:-}" ]; then
+        echo "error: open an MSYS2 UCRT64 (recommended) or MINGW64 shell, not the plain MSYS shell." >&2
+        exit 1
+    fi
+    ensure_source
+
+    echo "== Windows (MSYS2 ${MSYSTEM:-MINGW}): dethrace.exe"
+    if command -v ninja >/dev/null 2>&1; then
+        cmake -S "$src" -B "$src/build-msys2" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" >/dev/null
+    else
+        cmake -S "$src" -B "$src/build-msys2" -G "MinGW Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" >/dev/null
+    fi
+    cmake --build "$src/build-msys2" -j "$jobs"
+    install -m 755 "$src/build-msys2/dethrace.exe" "$root/dethrace.exe"
+
+    echo "== Windows (MSYS2 ${MSYSTEM:-MINGW}): launcher"
+    # shellcheck disable=SC2046
+    gcc $CFLAGS_LAUNCHER -static-libgcc \
+        -o "$root/Carmageddon-Launcher.exe" "$tools/launcher/launcher.c" \
+        $(sdl2-config --cflags --libs) -mwindows -lshell32 -lcomdlg32 -lole32 -lm
+
+    if [ ! -f "$MINGW_PREFIX/bin/SDL2.dll" ]; then
+        echo "error: $MINGW_PREFIX/bin/SDL2.dll not found (install mingw-w64-ucrt-x86_64-SDL2)." >&2
+        exit 1
+    fi
+    install -m 644 "$MINGW_PREFIX/bin/SDL2.dll" "$root/SDL2.dll"
+}
+
+build_windows_cross() {
+    if [ ! -d "$sdl_win" ]; then
+        echo "error: Windows SDL2 SDK not found in $sdl_win (see README.md 'Rebuilding')." >&2
+        exit 1
+    fi
+    ensure_source
+    echo "== Windows (cross-compile): dethrace.exe"
     cmake -S "$src" -B "$src/build-windows" -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$tools/windows/mingw-w64-x86_64.cmake" >/dev/null
     cmake --build "$src/build-windows" -j "$jobs"
     install -m 755 "$src/build-windows/dethrace.exe" "$root/dethrace.exe"
 
-    echo "== Windows: launcher"
+    echo "== Windows (cross-compile): launcher"
     x86_64-w64-mingw32-gcc $CFLAGS_LAUNCHER -I"$sdl_win/include/SDL2" \
         -o "$root/Carmageddon-Launcher.exe" "$tools/launcher/launcher.c" \
-        -L"$sdl_win/lib" -lmingw32 -lSDL2main -lSDL2 -mwindows -lshell32 -lm
+        -L"$sdl_win/lib" -lmingw32 -lSDL2main -lSDL2 -mwindows -lshell32 -lcomdlg32 -lole32 -lm
     install -m 644 "$sdl_win/bin/SDL2.dll" "$root/SDL2.dll"
+}
+
+build_windows() {
+    if [ "$is_msys2" -eq 1 ]; then
+        build_windows_msys2
+    else
+        build_windows_cross
+    fi
 }
 
 case "$what" in
     linux) build_linux ;;
     windows) build_windows ;;
-    all) build_linux; build_windows ;;
+    all)
+        if [ "$is_msys2" -eq 1 ]; then
+            build_windows_msys2
+        else
+            build_linux
+            build_windows_cross
+        fi
+        ;;
     *) echo "usage: $0 [linux|windows|all]" >&2; exit 2 ;;
 esac
 echo "Done. Results are in $root"

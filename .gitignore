@@ -4,6 +4,10 @@
 # Large game data and saves
 /data/
 /saves/
+/dist/
+
+# GOG offline installer (never commit copyrighted game installers)
+setup_carmageddon*.exe
 
 # Downloaded Windows SDL2 SDK (large; see README "Rebuilding") and temporary test folders
 /tools/windows/sdl2/
