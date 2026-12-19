@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts Carmageddon Splat Pack (native, via dethrace). Extra options are passed on, e.g. --window or --full-screen.
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/dethrace" --game sp "$@"

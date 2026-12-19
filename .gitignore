@@ -1,0 +1,14 @@
+# Nested git repository (tracked separately)
+/source/
+
+# Large game data, saves, and build tools
+/data/
+/saves/
+/tools/
+
+# Compiled binaries and DLLs
+/Carmageddon-Launcher
+/Carmageddon-Launcher.exe
+/dethrace
+/dethrace.exe
+/SDL2.dll

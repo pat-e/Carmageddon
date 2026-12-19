@@ -1,0 +1,200 @@
+# Carmageddon (Max Pack): native Linux and Windows
+
+Carmageddon (1997) and the Splat Pack expansion run natively on Linux and Windows 10/11
+(64-bit) through [dethrace](https://github.com/dethrace-labs/dethrace) v0.11.0. dethrace is an
+open-source rebuild of the game's engine. It replaces the original DOS program and reads the
+original game data. The folder is self-contained: you can move it anywhere or copy it to a
+Windows PC as-is.
+
+## Starting the game
+
+The easiest way is the **launcher**:
+
+| System | Launcher |
+|---|---|
+| Linux | `./Carmageddon-Launcher`, `carmageddon-launcher` in a terminal, or "Carmageddon" in the app menu |
+| Windows | `Carmageddon-Launcher.exe` |
+
+![launcher](tools/launcher/screenshot.png)
+
+The launcher lets you:
+- pick **Carmageddon** or **Splat Pack** and press **PLAY**. The launcher closes and the game starts.
+- change the most useful **settings** with toggles. They are saved straight to `dethrace.ini` and
+  apply to both games.
+- manage **saved games**, separately for each game (see below).
+
+You can also start the games without the launcher:
+
+| How | Original game | Splat Pack |
+|---|---|---|
+| Linux, in this folder | `./Carmageddon` | `./Carmageddon-SplatPack` |
+| Linux, in any terminal | `carmageddon` | `carmageddon-splatpack` |
+| Linux app menu | right-click "Carmageddon" → Play Carmageddon | → Play Splat Pack |
+| Windows | `dethrace.exe` | `dethrace.exe --game sp` |
+
+The Linux start scripts pass extra options through, e.g. `./Carmageddon --full-screen` or `--window`.
+
+## Saved games
+
+The game has 8 save slots per game, stored in `data/<game>/DATA/SAVEGAME/SAVE0`…`SAVE7`.
+In the launcher, the **Saved games** panel shows the current saves (name, rank, credits) and offers:
+
+| Button | What it does |
+|---|---|
+| **Back up current saves** | Copies the current saves into a named backup. The game itself is unchanged. |
+| **Reset (start fresh)** | Moves the current saves into a backup named "Before reset *date*" and empties the save slots. |
+| **Restore** | Puts a backup back into the save slots. If you have current saves, they're backed up first ("Before restore *date*"). |
+| **Delete** | Deletes a backup (after you confirm). |
+| **Open backups folder** | Opens `saves/<game>/` in the file manager. |
+
+So nothing is ever lost by Reset or Restore: you always get an automatic backup first.
+Backups are plain folders in `saves/carmageddon/` and `saves/splatpack/`. You can copy, rename
+or archive them. Save files are the same on Linux and Windows, so a save made on one works on
+the other.
+
+(Deleting the `SAVEx` files by hand is also safe: missing or unreadable files show up as empty
+slots in the game.)
+
+## Window / fullscreen
+
+The game starts in a **1280×960 window** (2× the game's 640×480). If that doesn't fit on your
+screen, it opens one step smaller automatically. Pick the start size under "Window size" in the
+launcher (1×, 1.5×, 2×, 3×), or set `WindowScale` in `dethrace.ini`. While playing:
+
+| Keys | Window size |
+|---|---|
+| Ctrl+Alt+1 | 640×480 (1×) |
+| Ctrl+Alt+2 | 960×720 (1.5×) |
+| Ctrl+Alt+3 | 1280×960 (2×) |
+| Alt+Enter | fullscreen on/off |
+
+You can also drag the window to any size; the picture keeps its 4:3 shape.
+With the **3dfx renderer** a bigger window is a real resolution increase: the 3D world is drawn
+at the window's size, so edges get sharper. Menus, HUD and videos are 640×480 pictures and are
+scaled up. With the software renderer everything is scaled up.
+
+Fullscreen is borderless (desktop fullscreen), never exclusive. "Start in fullscreen" in the
+launcher picks which one you get at start. Ctrl+Alt+1/2/3 also leave fullscreen.
+
+## Controls
+
+| Key | Action | | Key | Action |
+|---|---|---|---|---|
+| W / S | Accelerate / brake & reverse | | Q / F / E | Look left / forward / right |
+| A / D | Steer left / right | | C | Cockpit view |
+| Space | Handbrake | | Tab | Map |
+| R | Recover (back onto the track) | | Enter | Action replay |
+| Backspace | Repair | | F9 | Sound on/off |
+| X | Hold wheel (keep steering angle) | | Insert | Pedestrians on/off |
+| Z | Wheelspin | | Del / End / PgDn | Buy armour / power / offense |
+| Escape | Pause menu | | `` ` `` | Send message (network) |
+
+**Menus:** arrow keys *or* W/A/S/D, Enter to select, Escape to go back.
+W/A/S/D type as letters while you're editing a name field.
+
+**Action replay:** Space pause, Backspace reverse, PgUp/PgDn rewind/fast-forward,
+`,`/`.` play backward/forward, Home/End jump to start/end.
+
+Keys can be changed in-game under **Options → Controls**.
+
+## Settings (`dethrace.ini`)
+
+The launcher edits these. You can also edit the file by hand; it is shared by both games and
+both operating systems.
+
+| Setting | Launcher toggle | Meaning |
+|---|---|---|
+| `Windowed` | Start in fullscreen (inverted) | 1 = start in a window, 0 = start fullscreen |
+| `WindowScale` | Window size | Window = 640×480 × this (1, 1.5, 2, 3, …); default 2 |
+| `Emulate3DFX` | 3dfx renderer | 1 = smooth OpenGL "3dfx" rendering, 0 = original software look |
+| `Hires` | High resolution | 1 = 640×480, 0 = 320×200 |
+| `Cutscenes` | Videos | Play the intro and in-between videos |
+| `PhysicsPerFrame` | Smooth physics | Smoother car movement than the original 40 ms physics step |
+| `[Sound] Enabled` | Sound and music | Sound effects and music |
+| `FPSLimit` | Frame-rate limit | 30/60/120/144/240, or 0 = off |
+
+## Folder layout
+
+```
+Carmageddon/
+├── Carmageddon-Launcher                 launcher (Linux)
+├── Carmageddon-Launcher.exe             launcher (Windows)
+├── Carmageddon, Carmageddon-SplatPack   start scripts (Linux)
+├── dethrace                             game engine (Linux)
+├── dethrace.exe, SDL2.dll               game engine (Windows)
+├── dethrace.ini                         settings
+├── data/carmageddon/                    original game: DATA/ (incl. SAVEGAME/), MUSIC/
+├── data/splatpack/                      Splat Pack:    DATA/ (incl. SAVEGAME/), MUSIC/
+├── saves/                               save-game backups made by the launcher
+├── source/                              dethrace source code
+└── tools/                               build script, launcher source, helper scripts
+```
+
+## Windows notes
+
+- Copy the **whole folder** to the Windows PC (USB stick, network share, …) and run
+  `Carmageddon-Launcher.exe`. Nothing has to be installed. Windows 10 and 11 already include
+  the runtime it needs (UCRT).
+- Windows SmartScreen may warn the first time because the programs aren't signed:
+  "More info → Run anyway".
+- Put the folder somewhere you can write to (e.g. `Documents` or `D:\Games`, not
+  `C:\Program Files`), because settings and saves are stored inside it.
+- The Linux files in the folder (`dethrace`, the start scripts) are simply ignored on Windows,
+  and vice versa.
+
+## What was changed compared to the original release
+
+- **Music:** the CD audio tracks were extracted from the original disc images and converted
+  to Ogg Vorbis (`data/*/MUSIC/Track02–08.ogg`). dethrace only plays Vorbis, not Opus.
+- **Videos:** the cutscene videos (`DATA/CUTSCENE/*.SMK`) were copied from the disc images.
+- **3dfx fix:** `data/carmageddon/DATA/RACES/VOODOO.TXT` (from the 1997 3dfx patch) was
+  obfuscated with a different scheme from the rest of the DOS data. That crashed every race in
+  3dfx mode. The file was re-encoded; the original is kept as `VOODOO.TXT.method1-orig`.
+- **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` were changed from the numpad
+  layout to the WASD layout above. The originals are kept as `*.numpad-orig`.
+- **dethrace code (3 local changes, see `tools/dethrace-local-changes.patch`):**
+  1. W/A/S/D also navigate the menus.
+  2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
+     and resolves relative game paths in it against the program's folder.
+  3. Window size: `WindowScale` setting / `--window-scale=N` option (default 2), the
+     Ctrl+Alt+1/2/3 keys, and the 3dfx picture now follows size changes made by the program.
+- **Launcher:** new (`tools/launcher/launcher.c`).
+- The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
+
+## Rebuilding
+
+```sh
+tools/build-all.sh           # Linux + Windows
+tools/build-all.sh linux     # only Linux
+tools/build-all.sh windows   # only Windows
+```
+
+It builds dethrace and the launcher and copies the results into this folder.
+
+- **Linux** needs `cmake`, `gcc` and SDL2 (on Arch/CachyOS: `sdl2-compat`).
+- **Windows** is cross-compiled on Linux with MinGW-w64 (Arch/CachyOS: `mingw-w64-gcc`).
+  The Windows SDL2 development files (official SDL 2.32.10 MinGW release) are in
+  `tools/windows/sdl2/`. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
+
+`source/` is a git checkout of dethrace v0.11.0 with the three local changes applied
+(`git diff` shows them). To move to a newer dethrace, check it out and run
+`git apply ../tools/dethrace-local-changes.patch`.
+
+## Tools
+
+| File | Purpose |
+|---|---|
+| `tools/build-all.sh` | Rebuild dethrace and the launcher for Linux and Windows |
+| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, DejaVu Sans font built in) |
+| `tools/windows/` | Windows cross-compile toolchain file and SDL2 for MinGW |
+| `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
+| `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
+| `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
+| `tools/dethrace-local-changes.patch` | The three dethrace code changes |
+
+## Legal
+
+dethrace is public domain; its source may only be used non-commercially, and only with game
+data from an owned copy of Carmageddon. The game data is copyrighted by its owners.
+The launcher uses SDL2 (zlib license), Nuklear (public domain / MIT) and the DejaVu fonts
+(free license, see `tools/launcher/vendor/LICENSE-DejaVu`).
