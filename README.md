@@ -145,6 +145,7 @@ both operating systems.
 | `Windowed` | Start in fullscreen (inverted) | 1 = start in a window, 0 = start fullscreen |
 | `WindowScale` | Window size | Window = 640×480 × this (1, 1.5, 2, 3, …); default 2 |
 | `Emulate3DFX` | 3dfx renderer | 1 = smooth OpenGL "3dfx" rendering, 0 = original software look |
+| `Antialiasing` | Anti-aliasing | Smooth polygon edges with the 3dfx renderer: 0 = off, 2, 4 (default), 8 |
 | `Hires` | High resolution | 1 = 640×480, 0 = 320×200 |
 | `Cutscenes` | Videos | Play the intro and in-between videos |
 | `PhysicsPerFrame` | Smooth physics | Smoother car movement than the original 40 ms physics step |
@@ -192,7 +193,7 @@ Carmageddon/
   3dfx mode. The file was re-encoded; the original is kept as `VOODOO.TXT.method1-orig`.
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` were changed from the numpad
   layout to the WASD layout above. The originals are kept as `*.numpad-orig`.
-- **dethrace code (6 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (8 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -209,6 +210,14 @@ Carmageddon/
   6. Graphics detail and effects (see [View distance and car detail](#view-distance-and-car-detail)).
      The distance selector handles values above 35, and action replay uses the full set of
      smoke and spark slots.
+  7. Anti-aliasing: `Antialiasing` setting / `--antialiasing=N` (default 4x multisampling,
+     3dfx renderer only). If the graphics driver refuses, it retries with fewer samples.
+  8. Crash fixes found by running a race under AddressSanitizer (these bugs are in the
+     original game too):
+     - Car collisions: a glancing hit against a wall or car could write past a 3-value
+       vector on the stack (`GetBoundsEdge`), corrupting nearby collision data.
+     - Speedometer/tachometer needle: at exactly 90° it read one entry past the cosine table.
+     - Keyboard: an undefined bit shift for the highest key codes.
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -226,10 +235,11 @@ It builds dethrace and the launcher and copies the results into this folder.
   `libsdl2-dev`).
 - **Windows** is cross-compiled on Linux with MinGW-w64 (Arch/CachyOS: `mingw-w64-gcc`;
   Debian/Ubuntu: `gcc-mingw-w64-x86-64`).
-  The Windows SDL2 development files (official SDL 2.32.10 MinGW release) are in
-  `tools/windows/sdl2/`. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
+  The Windows SDL2 development files (official SDL 2.32.10 MinGW release,
+  `SDL2-devel-2.32.10-mingw.tar.gz`, unpacked) go in `tools/windows/sdl2/`. That folder is
+  not in git (89 MB); download it again if it's missing. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
 
-`source/` is a git checkout of dethrace v0.11.0 with the six local changes applied
+`source/` is a git checkout of dethrace v0.11.0 with the eight local changes applied
 (`git diff` shows them). To move to a newer dethrace, check it out and run
 `git apply ../tools/dethrace-local-changes.patch`.
 
@@ -243,7 +253,7 @@ It builds dethrace and the launcher and copies the results into this folder.
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The six dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The eight dethrace code changes |
 
 ## Legal
 

@@ -875,6 +875,7 @@ typedef struct {
     int fps_index;
     int scale_index;
     int idle_index;
+    int aa_index;
 } Settings;
 
 static const char* SCALE_LABELS[] = { "1x", "1.5x", "2x", "3x" };
@@ -890,6 +891,11 @@ static const int FPS_VALUES[] = { 30, 60, 120, 144, 240, 0 };
 static const char* IDLE_LABELS[] = { "30 s", "1 min", "2 min", "5 min", "Never" };
 static const int IDLE_VALUES[] = { 30, 60, 120, 300, 0 };
 #define IDLE_COUNT 5
+
+/* Antialiasing: OpenGL multisample anti-aliasing samples (3dfx renderer only, 0 = off) */
+static const char* AA_LABELS[] = { "Off", "2x", "4x", "8x" };
+static const int AA_VALUES[] = { 0, 2, 4, 8 };
+#define AA_COUNT 4
 
 static void settings_load(Settings* s) {
     int fps, i;
@@ -912,6 +918,13 @@ static void settings_load(Settings* s) {
         }
     }
     {
+        int aa = ini_get_int("General", "Antialiasing", 4);
+        s->aa_index = -1; /* a value set by hand that has no button: highlight none */
+        for (i = 0; i < AA_COUNT; i++) {
+            if (AA_VALUES[i] == aa) {
+                s->aa_index = i;
+            }
+        }
         int idle = ini_get_int("General", "MenuIdleTimeout", 120);
         s->idle_index = -1; /* a value set by hand that has no button: highlight none */
         for (i = 0; i < IDLE_COUNT; i++) {
@@ -983,7 +996,7 @@ int main(int argc, char** argv) {
         /* Tall enough for every setting without scrolling, but never taller than the usable screen
            (the settings panel scrolls if it has to). */
         SDL_Rect usable;
-        win_h = 850;
+        win_h = 910;
         if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.h > 0 && usable.h - 40 < win_h) {
             win_h = usable.h - 40 < 560 ? 560 : usable.h - 40;
         }
@@ -1151,6 +1164,17 @@ int main(int argc, char** argv) {
                         if (nk_selectable_label(ctx, FPS_LABELS[k], NK_TEXT_CENTERED, &sel) && sel && settings.fps_index != k) {
                             settings.fps_index = k;
                             ini_set_int("General", "FPSLimit", FPS_VALUES[k]);
+                        }
+                    }
+                    nk_layout_row(ctx, NK_DYNAMIC, 22, 2, rl);
+                    nk_label(ctx, "Anti-aliasing", NK_TEXT_LEFT);
+                    small_label(ctx, "Smooth edges (3dfx renderer)", COL_GREY);
+                    nk_layout_row_dynamic(ctx, 28, AA_COUNT);
+                    for (k = 0; k < AA_COUNT; k++) {
+                        nk_bool sel = settings.aa_index == k;
+                        if (nk_selectable_label(ctx, AA_LABELS[k], NK_TEXT_CENTERED, &sel) && sel && settings.aa_index != k) {
+                            settings.aa_index = k;
+                            ini_set_int("General", "Antialiasing", AA_VALUES[k]);
                         }
                     }
                     nk_layout_row_dynamic(ctx, 22, 1);
