@@ -1,0 +1,893 @@
+diff --git a/src/DETHRACE/common/car.c b/src/DETHRACE/common/car.c
+index 289f2e1..992221b 100644
+--- a/src/DETHRACE/common/car.c
++++ b/src/DETHRACE/common/car.c
+@@ -4597,8 +4597,12 @@ void MungeCarGraphics(tU32 pFrame_period) {
+         }
+ 
+         if (the_car->driver != eDriver_local_human && the_car->car_model_variable) {
+-            distance_from_camera = Vector3DistanceSquared(&the_car->car_master_actor->t.t.translate.t, (br_vector3*)gCamera_to_world.m[3]);
+-            distance_from_camera /= gCar_simplification_factor[gGraf_spec_index][gCar_simplification_level * 1];
++            // At maximum detail, use the close-up model throughout the visible range.
++            distance_from_camera = 0.f;
++            if (gCar_simplification_level != 0) {
++                distance_from_camera = Vector3DistanceSquared(&the_car->car_master_actor->t.t.translate.t, (br_vector3*)gCamera_to_world.m[3]);
++                distance_from_camera /= gCar_simplification_factor[gGraf_spec_index][gCar_simplification_level];
++            }
+ #ifdef DETHRACE_FIX_BUGS
+ // This avoids out-of-bounds access when having lots of cars
+ #define CAR_IS_IT_OR_FOX(CAR) (gIt_or_fox >= 0 && gNet_players[gIt_or_fox].car == (CAR))
+diff --git a/src/DETHRACE/common/graphics.c b/src/DETHRACE/common/graphics.c
+index 769fbfb..63c5769 100644
+--- a/src/DETHRACE/common/graphics.c
++++ b/src/DETHRACE/common/graphics.c
+@@ -268,7 +268,7 @@ tConcussion gConcussion;
+ tClip_details gShadow_clip_planes[8];
+ 
+ // GLOBAL: CARM95 0x0053e5f8
+-br_actor* gLollipops[100];
++br_actor* gLollipops[1024]; // local patch: was 100, too few once far pedestrians are drawn
+ 
+ // GLOBAL: CARM95 0x0053f8d8
+ tWobble_spec gWobble_array[5];
+@@ -1807,7 +1807,7 @@ void RenderShadows(br_actor* pWorld, tTrack_spec* pTrack_spec, br_actor* pCamera
+                 if (!gAction_replay_mode) {
+                     BrVector3Sub(&camera_to_car, (br_vector3*)gCamera_to_world.m[3], &the_car->car_master_actor->t.t.translate.t);
+                     distance_factor = BrVector3LengthSquared(&camera_to_car);
+-                    if (distance_factor > SHADOW_MAX_RENDER_DISTANCE) {
++                    if (distance_factor > sqr(((br_camera*)pCamera->type_data)->yon_z)) {
+                         continue;
+                     }
+                 }
+diff --git a/src/DETHRACE/common/graphics.h b/src/DETHRACE/common/graphics.h
+index 5f37520..33589db 100644
+--- a/src/DETHRACE/common/graphics.h
++++ b/src/DETHRACE/common/graphics.h
+@@ -36,7 +36,7 @@ extern int gMap_colours[4];
+ extern br_vector3 gShadow_points[8];
+ extern tConcussion gConcussion;
+ extern tClip_details gShadow_clip_planes[8];
+-extern br_actor* gLollipops[100];
++extern br_actor* gLollipops[1024];
+ extern tWobble_spec gWobble_array[5];
+ extern tSaved_table gSaved_shade_tables[100];
+ extern tCursor_giblet gCursor_giblets[45];
+diff --git a/src/DETHRACE/common/intrface.c b/src/DETHRACE/common/intrface.c
+index 59b7e7a..bff3fd1 100644
+--- a/src/DETHRACE/common/intrface.c
++++ b/src/DETHRACE/common/intrface.c
+@@ -12,6 +12,10 @@
+ #include "sound.h"
+ #include <stdlib.h>
+ 
++// Local patch: allow W/A/S/D for menu navigation (keyboards without a numpad).
++// Disabled while a text field is being typed into, so names/chat still accept these letters.
++#define WASD_MENU_NAV_OK() (gTyping_slot < 0 && !gAlways_typing)
++
+ // GLOBAL: CARM95 0x0053a4d8
+ int gDisabled_choices[10];
+ 
+@@ -295,7 +299,7 @@ int DoInterfaceScreen(tInterface_spec* pSpec, int pOptions, int pCurrent_choice)
+             ResetInterfaceTimeout();
+         }
+         EdgeTriggerModeOn();
+-        if ((gTyping_slot < 0 || gAlways_typing) && (PDKeyDown(KEY_LEFT) || PDKeyDown(KEY_KP_4) || the_key == KEY_LEFT)) {
++        if ((gTyping_slot < 0 || gAlways_typing) && (PDKeyDown(KEY_LEFT) || PDKeyDown(KEY_KP_4) || (WASD_MENU_NAV_OK() && PDKeyDown(KEY_A)) || the_key == KEY_LEFT)) {
+             the_key = -1;
+             if (pSpec->move_left_delta[gCurrent_mode] != 0) {
+                 gCurrent_choice += pSpec->move_left_delta[gCurrent_mode];
+@@ -316,7 +320,7 @@ int DoInterfaceScreen(tInterface_spec* pSpec, int pOptions, int pCurrent_choice)
+                 gCurrent_mode = pSpec->move_left_new_mode[gCurrent_mode];
+             }
+         }
+-        if ((gTyping_slot < 0 || gAlways_typing) && (PDKeyDown(KEY_RIGHT) || PDKeyDown(KEY_KP_6) || the_key == KEY_RIGHT)) {
++        if ((gTyping_slot < 0 || gAlways_typing) && (PDKeyDown(KEY_RIGHT) || PDKeyDown(KEY_KP_6) || (WASD_MENU_NAV_OK() && PDKeyDown(KEY_D)) || the_key == KEY_RIGHT)) {
+             the_key = -1;
+             if (pSpec->move_right_delta[gCurrent_mode] != 0) {
+                 gCurrent_choice += pSpec->move_right_delta[gCurrent_mode];
+@@ -337,7 +341,7 @@ int DoInterfaceScreen(tInterface_spec* pSpec, int pOptions, int pCurrent_choice)
+                 gCurrent_mode = pSpec->move_right_new_mode[gCurrent_mode];
+             }
+         }
+-        if (PDKeyDown(KEY_UP) || PDKeyDown(KEY_KP_8) || the_key == KEY_UP) {
++        if (PDKeyDown(KEY_UP) || PDKeyDown(KEY_KP_8) || (WASD_MENU_NAV_OK() && PDKeyDown(KEY_W)) || the_key == KEY_UP) {
+             the_key = -1;
+             if (pSpec->move_up_delta[gCurrent_mode] != 0) {
+                 gCurrent_choice += pSpec->move_up_delta[gCurrent_mode];
+@@ -358,7 +362,7 @@ int DoInterfaceScreen(tInterface_spec* pSpec, int pOptions, int pCurrent_choice)
+                 gCurrent_mode = pSpec->move_up_new_mode[gCurrent_mode];
+             }
+         }
+-        if (PDKeyDown(KEY_DOWN) || PDKeyDown(KEY_KP_2) || the_key == KEY_DOWN) {
++        if (PDKeyDown(KEY_DOWN) || PDKeyDown(KEY_KP_2) || (WASD_MENU_NAV_OK() && PDKeyDown(KEY_S)) || the_key == KEY_DOWN) {
+             the_key = -1;
+             if (pSpec->move_down_delta[gCurrent_mode] != 0) {
+                 gCurrent_choice += pSpec->move_down_delta[gCurrent_mode];
+diff --git a/src/DETHRACE/common/options.c b/src/DETHRACE/common/options.c
+index c91097c..ed6b990 100644
+--- a/src/DETHRACE/common/options.c
++++ b/src/DETHRACE/common/options.c
+@@ -320,6 +320,20 @@ void DoSoundOptions(void) {
+     }
+ }
+ 
++// Keep the original three shorter ranges. The package uses 50 for the longest.
++static const br_scalar view_distances[] = { 50.f, 30.f, 25.f, 20.f };
++
++static int ViewDistanceChoice(br_scalar yon) {
++    int i;
++
++    for (i = 0; i < COUNT_OF(view_distances) - 1; i++) {
++        if (yon > view_distances[i + 1]) {
++            return i;
++        }
++    }
++    return COUNT_OF(view_distances) - 1;
++}
++
+ // IDA: void __cdecl GetGraphicsOptions()
+ // FUNCTION: CARM95 0x0049b87f
+ void GetGraphicsOptions(void) {
+@@ -384,11 +398,7 @@ void GetGraphicsOptions(void) {
+         DETHRACE_DEFAULT_BREAK;
+     }
+ 
+-    br_value = GetYon();
+-    gRadio_bastards__options[5].current_value = (int)((35.f - br_value) / 5.f);
+-    if (gRadio_bastards__options[5].current_value > 3) {
+-        gRadio_bastards__options[5].current_value = 3;
+-    }
++    gRadio_bastards__options[5].current_value = ViewDistanceChoice(GetYon());
+ 
+     br_value = GetYonFactor();
+     if (br_value >= 1.f) {
+@@ -484,7 +494,10 @@ void SetGraphicsOptions(void) {
+         break;
+     }
+ 
+-    SetYon(35.f - gRadio_bastards__options[5].current_value * 5.f);
++    // Preserve a custom distance when changing unrelated options.
++    if (gRadio_bastards__options[5].current_value != ViewDistanceChoice(GetYon())) {
++        SetYon(view_distances[gRadio_bastards__options[5].current_value]);
++    }
+ 
+     switch (gRadio_bastards__options[6].current_value) {
+     case 0:
+diff --git a/src/DETHRACE/common/pedestrn.c b/src/DETHRACE/common/pedestrn.c
+index 07a3140..5eb31a7 100644
+--- a/src/DETHRACE/common/pedestrn.c
++++ b/src/DETHRACE/common/pedestrn.c
+@@ -8,6 +8,7 @@
+ #include "globvrkm.h"
+ #include "globvrpb.h"
+ #include "graphics.h"
++#include "harness/config.h"
+ #include "harness/trace.h"
+ #include "input.h"
+ #include "loading.h"
+@@ -32,6 +33,33 @@
+ #define FLAG_WAVING_BASTARD_REF 99
+ #define ACTIVE_PED_DXDZ 11.f
+ 
++// Local patch: pedestrians are only animated and drawn inside a square of +/- this distance around
++// the camera. The original used a fixed 11 units even though the scenery is drawn up to the view
++// distance (Yon, up to 50), so pedestrians popped in close to the car. PedestrianDistance in
++// dethrace.ini: auto (default) = follow the view distance, original = 11, or a number.
++static br_scalar ActivePedDistance(void) {
++    br_scalar d;
++
++    if (harness_game_config.ped_distance == 0.f) {
++        return ACTIVE_PED_DXDZ;
++    }
++    if (harness_game_config.ped_distance > 0.f) {
++        d = harness_game_config.ped_distance;
++    } else if (gCamera != NULL && gCamera->type_data != NULL) {
++        d = ((br_camera*)gCamera->type_data)->yon_z;
++    } else {
++        d = ACTIVE_PED_DXDZ;
++    }
++    return d > ACTIVE_PED_DXDZ ? d : ACTIVE_PED_DXDZ;
++}
++
++// Pedestrians outside the original 11-unit square stay silent, as they were in the original game,
++// so distant ones don't use up sound channels.
++static int PedInOriginalRange(tPedestrian_data* pPedestrian) {
++    return fabs(pPedestrian->pos.v[X] - gCamera_to_world.m[3][X]) <= ACTIVE_PED_DXDZ
++        && fabs(pPedestrian->pos.v[Z] - gCamera_to_world.m[3][Z]) <= ACTIVE_PED_DXDZ;
++}
++
+ #define FOURCC(A, B, C, D) (((A & 0xff) << 24) | ((B & 0xff) << 16) | ((C & 0xff) << 8) | ((D & 0xff) << 0))
+ #define PEDESTRIAN_MAGIC FOURCC('P', 'e', 'd', '!')
+ #define ActorToPedestrianData(ACTOR) ((tPedestrian_data*)((ACTOR)->type_data))
+@@ -1256,7 +1284,7 @@ void ChangeActionTo(tPedestrian_data* pPedestrian, int pAction_index, int pRedo_
+             MungePedModel(pPedestrian);
+         }
+         the_action = &pPedestrian->action_list[pAction_index];
+-        if (!gPed_sound_disable && the_action->number_of_sounds != 0) {
++        if (!gPed_sound_disable && the_action->number_of_sounds != 0 && PedInOriginalRange(pPedestrian)) {
+             if (pAction_index != pPedestrian->last_sound_action || GetTotalTime() - pPedestrian->last_sound_make >= 4000) {
+                 DRS3StopSound(pPedestrian->last_sound);
+                 the_sound = the_action->sounds[IRandomBetween(0, the_action->number_of_sounds - 1)];
+@@ -2499,7 +2527,7 @@ void MungePedestrians(tU32 pFrame_period) {
+     gVesuvians_this_time = 0;
+     gNumber_of_ped_gibs = 32;
+     camera_ptr = gCamera->type_data;
+-    max_distance = ACTIVE_PED_DXDZ;
++    max_distance = ActivePedDistance();
+     gMax_distance_squared = 121.f;
+     if (!gAction_replay_mode) {
+         MungePedGibs(pFrame_period);
+@@ -2600,7 +2628,7 @@ void RespawnPedestrians(void) {
+             int ped_respawn_animate;
+             x_delta = fabs(the_pedestrian->pos.v[X] - gCamera_to_world.m[3][X]);
+             z_delta = fabs(the_pedestrian->pos.v[Z] - gCamera_to_world.m[3][Z]);
+-            ped_respawn_animate = x_delta <= ACTIVE_PED_DXDZ && z_delta <= ACTIVE_PED_DXDZ;
++            ped_respawn_animate = x_delta <= ActivePedDistance() && z_delta <= ActivePedDistance();
+ #else
+ #define ped_respawn_animate 1
+ #endif
+diff --git a/src/DETHRACE/common/piping.c b/src/DETHRACE/common/piping.c
+index da1d97f..aab0037 100644
+--- a/src/DETHRACE/common/piping.c
++++ b/src/DETHRACE/common/piping.c
+@@ -18,6 +18,7 @@
+ #include "sys.h"
+ #include "utility.h"
+ #include "world.h"
++#include <limits.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -518,48 +519,55 @@ void EndPipingSession(void) {
+ // IDA: void __usercall AddDataToSession(int pSubject_index@<EAX>, void *pData@<EDX>, tU32 pData_length@<EBX>)
+ // FUNCTION: CARM95 0x00428861
+ void AddDataToSession(int pSubject_index, void* pData, tU32 pData_length) {
+-    tU32 temp_buffer_size;
+-    int variable_for_breaking_on;
++    tPipe_session* session;
++    size_t chunk_size;
++    // LOCAL_BUFFER_SIZE is pointer-aligned. Reserve the trailing size used by rewind.
++    const size_t session_limit = LOCAL_BUFFER_SIZE - sizeof(tU16);
+ 
+-    if (gPipe_buffer_start != NULL && !gAction_replay_mode && gProgram_state.racing) {
+-        temp_buffer_size = DR_FF(pData_length) + gLocal_buffer_size + offsetof(tPipe_chunk, chunk_data);
+-        if (temp_buffer_size < LOCAL_BUFFER_SIZE) {
++    if (gPipe_buffer_start == NULL || gAction_replay_mode || !gProgram_state.racing) {
++        return;
++    }
++
++    session = (tPipe_session*)gLocal_buffer;
++    REPLAY_DEBUG_ASSERT(session->pipe_magic1 == REPLAY_DEBUG_SESSION_MAGIC1);
++    if (pData_length > session_limit - offsetof(tPipe_session, chunks) - offsetof(tPipe_chunk, chunk_data)) {
+ #ifdef DETHRACE_FIX_BUGS
+-            int amount = ((tPipe_session*)gLocal_buffer)->number_of_chunks;
+-            if (255 - amount < 3) {
+-                LOG_WARN("Piping session has only %d remaining chunks, type=%s (%d)", 255 - amount, get_pipe_chunk_type_name(((tPipe_session*)gLocal_buffer)->chunk_type), ((tPipe_session*)gLocal_buffer)->chunk_type);
+-            }
++        LOG_WARN("Oversized replay chunk: %s (%u bytes)", get_pipe_chunk_type_name(session->chunk_type), (unsigned)pData_length);
+ #endif
+-            REPLAY_DEBUG_ASSERT(((tPipe_session*)gLocal_buffer)->pipe_magic1 == REPLAY_DEBUG_SESSION_MAGIC1);
+-            ((tPipe_session*)gLocal_buffer)->number_of_chunks++;
+-            PIPING_REQUIRE(((tPipe_session*)gLocal_buffer)->number_of_chunks != 0);
++        return;
++    }
++    chunk_size = offsetof(tPipe_chunk, chunk_data) + pData_length;
++    // A dense crowd can exceed the one-byte count before exhausting the buffer.
++    // Continue the same frame and type without disturbing nested sessions.
++    if (session->number_of_chunks == UCHAR_MAX || gLocal_buffer_size + chunk_size > session_limit) {
++        tPipe_chunk_type type = session->chunk_type;
++        EndPipingSession2(0);
++        StartPipingSession2(type, 0);
++    }
++    session->number_of_chunks++;
+ #ifdef DETHRACE_FIX_BUGS
+-            // Avoid unaligned access of gMr_chunky2
+-            tChunk_subject_index tmp_subject_index = pSubject_index;
+-            memcpy((tU8*)gMr_chunky2 + offsetof(tPipe_chunk, subject_index), &tmp_subject_index, sizeof(tmp_subject_index));
++    // Avoid unaligned access of gMr_chunky2
++    tChunk_subject_index tmp_subject_index = pSubject_index;
++    memcpy((tU8*)gMr_chunky2 + offsetof(tPipe_chunk, subject_index), &tmp_subject_index, sizeof(tmp_subject_index));
+ #else
+-            gMr_chunky2->subject_index = pSubject_index;
++    gMr_chunky2->subject_index = pSubject_index;
+ #endif
+ #if defined(DETHRACE_REPLAY_DEBUG)
+-            gMr_chunky2->chunk_magic1 = REPLAY_DEBUG_CHUNK_MAGIC1;
++    gMr_chunky2->chunk_magic1 = REPLAY_DEBUG_CHUNK_MAGIC1;
+ #endif
+ #ifdef DETHRACE_FIX_BUGS
+-            gMr_chunky2 = (tPipe_chunk*)((tU8*)gMr_chunky2 + offsetof(tPipe_chunk, chunk_data));
++    gMr_chunky2 = (tPipe_chunk*)((tU8*)gMr_chunky2 + offsetof(tPipe_chunk, chunk_data));
+ #else
+-            gMr_chunky2 = (tPipe_chunk*)&gMr_chunky2->chunk_data;
++    gMr_chunky2 = (tPipe_chunk*)&gMr_chunky2->chunk_data;
+ #endif
+ #ifdef DETHRACE_FIX_BUGS
+-            memmove(gMr_chunky2, pData, pData_length);
++    memmove(gMr_chunky2, pData, pData_length);
+ #else
+-            memcpy(gMr_chunky2, pData, pData_length);
++    memcpy(gMr_chunky2, pData, pData_length);
+ #endif
+-            gMr_chunky2 = (tPipe_chunk*)((tU8*)gMr_chunky2 + pData_length);
+-            gLocal_buffer_size = temp_buffer_size;
+-            PIPING_REQUIRE(gLocal_buffer_size <= LOCAL_BUFFER_SIZE);
+-        } else {
+-            variable_for_breaking_on = 1;
+-        }
+-    }
++    gMr_chunky2 = (tPipe_chunk*)((tU8*)gMr_chunky2 + pData_length);
++    gLocal_buffer_size += chunk_size;
++    PIPING_REQUIRE(gLocal_buffer_size <= session_limit);
+ }
+ 
+ // IDA: void __usercall AddModelGeometryToPipingSession(tU16 pCar_ID@<EAX>, int pModel_index@<EDX>, int pVertex_count@<EBX>, tChanged_vertex *pCoordinates@<ECX>)
+@@ -807,7 +815,7 @@ void AddDamageToPipingSession(int pCar_ID, tS8* pDifferences) {
+ // IDA: void __usercall AddSpecialToPipingSession(tSpecial_type pType@<EAX>)
+ // FUNCTION: CARM95 0x00429003
+ void AddSpecialToPipingSession(tSpecial_type pType) {
+-    tPipe_special_data data;
++    tPipe_special_data data = { 0 };
+ 
+     AddDataToSession(pType, &data, sizeof(tPipe_special_data));
+ }
+diff --git a/src/DETHRACE/common/skidmark.c b/src/DETHRACE/common/skidmark.c
+index 4072b4b..900e681 100644
+--- a/src/DETHRACE/common/skidmark.c
++++ b/src/DETHRACE/common/skidmark.c
+@@ -13,7 +13,7 @@
+ #include <string.h>
+ 
+ // GLOBAL: CARM95 0x00530190
+-tSkid gSkids[100];
++tSkid gSkids[MAX_SKID_MARKS];
+ 
+ // GLOBAL: CARM95 0x00507030
+ char* gBoring_material_names[2] = { "OILSMEAR.MAT", "ROBSMEAR.MAT" };
+diff --git a/src/DETHRACE/common/skidmark.h b/src/DETHRACE/common/skidmark.h
+index c99ba26..5b0f258 100644
+--- a/src/DETHRACE/common/skidmark.h
++++ b/src/DETHRACE/common/skidmark.h
+@@ -3,7 +3,9 @@
+ 
+ #include "dr_types.h"
+ 
+-extern tSkid gSkids[100];
++#define MAX_SKID_MARKS 400
++
++extern tSkid gSkids[MAX_SKID_MARKS];
+ extern char* gBoring_material_names[2];
+ extern char* gMaterial_names[2];
+ 
+diff --git a/src/DETHRACE/common/spark.c b/src/DETHRACE/common/spark.c
+index 9ee6a49..cb853e7 100644
+--- a/src/DETHRACE/common/spark.c
++++ b/src/DETHRACE/common/spark.c
+@@ -27,7 +27,7 @@
+ int gNext_spark;
+ 
+ // GLOBAL: CARM95 0x005149ec
+-int gSpark_flags;
++uint64_t gSpark_flags;
+ 
+ // GLOBAL: CARM95 0x005149f0
+ int gNext_shrapnel;
+@@ -39,7 +39,7 @@ int gShrapnel_flags;
+ br_model* gShrapnel_model[2];
+ 
+ // GLOBAL: CARM95 0x00514a00
+-int gSmoke_flags;
++uint64_t gSmoke_flags;
+ 
+ // GLOBAL: CARM95 0x00514a04
+ int gSmoke_num;
+@@ -77,14 +77,14 @@ br_pixelmap** gDust_table = &gShade_list[8];
+ 
+ // GLOBAL: CARM95 0x00538618
+ br_pixelmap* gFlame_map[20];
+-tBRender_smoke* gBR_smoke_pointers[30];
++tBRender_smoke* gBR_smoke_pointers[MAX_SMOKE_CIRCLES];
+ 
+ // GLOBAL: CARM95 0x00538298
+ tSplash gSplash[32];
+ 
+ // GLOBAL: CARM95 0x00538b00
+ br_material* gSplash_material[20];
+-tBRender_smoke gBR_smoke_structs[30];
++tBRender_smoke gBR_smoke_structs[MAX_SMOKE_CIRCLES];
+ 
+ // GLOBAL: CARM95 0x00538de8
+ tSmoke_column gSmoke_column[25];
+@@ -93,14 +93,14 @@ tSmoke_column gSmoke_column[25];
+ br_matrix4 gCameraToScreen;
+ 
+ // GLOBAL: CARM95 0x005398d8
+-tSpark gSparks[32];
++tSpark gSparks[MAX_SPARKS];
+ 
+ // GLOBAL: CARM95 0x005509c0
+ br_pixelmap* gShade_list[16];
+ int gN_BR_smoke_structs;
+ 
+ // GLOBAL: CARM95 0x005386b0
+-tSmoke gSmoke[25];
++tSmoke gSmoke[MAX_SMOKE_PUFFS];
+ 
+ // GLOBAL: CARM95 0x0053a0e0
+ tU32 gSplash_flags;
+@@ -136,26 +136,16 @@ br_matrix34 gSmoke_camera_to_world;
+ #define gSmoke_camera_to_world gCamera_to_world
+ #endif
+ 
+-// gSmoke_column has 25 elements but all the code just checks the first 5 elements
+-#define MAX_SMOKE_COLUMNS 5
+-
+ // Bugfix: At higher FPS, flame animation runs too quickly, so introduce a new frame timer
+ #define FLAME_ANIMATION_FRAME_INTERVAL 40
+ 
+ // Bugfix: At higher FPS, `CreatePuffOfSmoke` is called too often and causes smoke cirlces to be recycled too quickly so assume around 25fps
+ #define SMOKE_COLUMN_NEW_PUFF_INTERVAL 30
+ 
+-#ifdef DETHRACE_FIX_BUGS
+-#define TEST_BIT(var, pos) (var & (1u << pos))
+-#define SET_BIT(var, pos) (var |= (1u << pos))
+-#define FLIP_BIT(var, pos) (var ^= (1u << pos))
+-#define CLEAR_BIT(var, pos) (var &= ~(1u << pos))
+-#else
+-#define TEST_BIT(var, pos) (var & (1 << pos))
+-#define SET_BIT(var, pos) (var |= (1 << pos))
+-#define FLIP_BIT(var, pos) (var ^= (1 << pos))
+-#define CLEAR_BIT(var, pos) (var &= ~(1 << pos))
+-#endif
++#define TEST_BIT(var, pos) ((var) & (UINT64_C(1) << (pos)))
++#define SET_BIT(var, pos) ((var) |= (UINT64_C(1) << (pos)))
++#define FLIP_BIT(var, pos) ((var) ^= (UINT64_C(1) << (pos)))
++#define CLEAR_BIT(var, pos) ((var) &= ~(UINT64_C(1) << (pos)))
+ 
+ // IDA: void __cdecl DrawDot(br_scalar z, tU8 *scr_ptr, tU16 *depth_ptr, tU8 *shade_ptr)
+ // FUNCTION: CARM95 0x00466310
+@@ -734,7 +724,7 @@ void AdjustSpark(int pSpark_num, br_vector3* pos, br_vector3* length) {
+     int i;
+ 
+     i = pSpark_num & 0xff;
+-    SET_BIT(gSpark_flags, pSpark_num);
++    SET_BIT(gSpark_flags, i); // The high byte holds the colour, not part of the index.
+     if (gSparks[i].car != NULL) {
+         mat = &gSparks[i].car->car_master_actor->t.t.mat;
+         tv.v[0] = pos->v[0] - mat->m[3][0];
+@@ -1463,7 +1453,7 @@ void RenderSmoke(br_pixelmap* pRender_screen, br_pixelmap* pDepth_buffer, br_act
+     br_scalar aspect;
+     br_scalar ts;
+     tU32 seed;
+-    tU32 not_lonely;
++    uint64_t not_lonely;
+ 
+ #ifdef DETHRACE_FIX_BUGS
+     // Fix opponent smoke rendering in cockpit view with rearview mirror enabled
+@@ -1598,23 +1588,23 @@ void RenderSmoke(br_pixelmap* pRender_screen, br_pixelmap* pDepth_buffer, br_act
+ // FUNCTION: CARM95 0x0046a225
+ void CreatePuffOfSmoke(br_vector3* pos, br_vector3* v, br_scalar strength, br_scalar pDecay_factor, int pType, tCar_spec* pC) {
+     br_vector3 tv;
+-    int pipe_me = 1;
++    br_scalar range_squared;
+ 
+     if (!gSmoke_on) {
+         return;
+     }
+-    // if we are too far away from the current car...
++    // Use the active camera range for both the player and spectator targets.
++    range_squared = sqr(((br_camera*)gCamera->type_data)->yon_z);
+     BrVector3Sub(&tv, pos, &gProgram_state.current_car.pos);
+-    if (BrVector3LengthSquared(&tv) > 625.0f) {
++    if (BrVector3LengthSquared(&tv) > range_squared) {
+         if (&gProgram_state.current_car == gCar_to_view) {
+             return;
+         }
+         // check the distance from the car we are viewing and if it is too far away also, just return
+         BrVector3Sub(&tv, pos, &gCar_to_view->pos);
+-        if (BrVector3LengthSquared(&tv) > 625.0f) {
++        if (BrVector3LengthSquared(&tv) > range_squared) {
+             return;
+         }
+-        pipe_me = 0;
+     }
+ 
+     BrVector3InvScale(&gSmoke[gSmoke_num].v, v, WORLD_SCALE);
+diff --git a/src/DETHRACE/common/spark.h b/src/DETHRACE/common/spark.h
+index cb37027..8ec8a2a 100644
+--- a/src/DETHRACE/common/spark.h
++++ b/src/DETHRACE/common/spark.h
+@@ -2,13 +2,20 @@
+ #define _SPARK_H_
+ 
+ #include "dr_types.h"
++#include <stdint.h>
++
++// One bit per active particle. Each smoke column can also emit a glow.
++#define MAX_SPARKS 64
++#define MAX_SMOKE_PUFFS 64
++#define MAX_SMOKE_COLUMNS 5
++#define MAX_SMOKE_CIRCLES (MAX_SMOKE_PUFFS + MAX_SMOKE_COLUMNS)
+ 
+ extern int gNext_spark;
+-extern int gSpark_flags;
++extern uint64_t gSpark_flags;
+ extern int gNext_shrapnel;
+ extern int gShrapnel_flags;
+ extern br_model* gShrapnel_model[2];
+-extern int gSmoke_flags;
++extern uint64_t gSmoke_flags;
+ extern int gSmoke_num;
+ extern int gOffset;
+ extern int gColumn_flags;
+@@ -22,16 +29,16 @@ extern int gIt_type;
+ extern br_pixelmap* gIt_shade_table;
+ extern br_pixelmap** gDust_table;
+ extern br_pixelmap* gFlame_map[20];
+-extern tBRender_smoke* gBR_smoke_pointers[30];
++extern tBRender_smoke* gBR_smoke_pointers[MAX_SMOKE_CIRCLES];
+ extern tSplash gSplash[32];
+ extern br_material* gSplash_material[20];
+-extern tBRender_smoke gBR_smoke_structs[30];
++extern tBRender_smoke gBR_smoke_structs[MAX_SMOKE_CIRCLES];
+ extern tSmoke_column gSmoke_column[25];
+ extern br_matrix4 gCameraToScreen;
+-extern tSpark gSparks[32];
++extern tSpark gSparks[MAX_SPARKS];
+ extern br_pixelmap* gShade_list[16];
+ extern int gN_BR_smoke_structs;
+-extern tSmoke gSmoke[25];
++extern tSmoke gSmoke[MAX_SMOKE_PUFFS];
+ extern tU32 gSplash_flags;
+ extern tU32 gNext_splash;
+ extern br_model* gLollipop_model;
+diff --git a/src/DETHRACE/common/structur.c b/src/DETHRACE/common/structur.c
+index 46db9e8..ddb0fb9 100644
+--- a/src/DETHRACE/common/structur.c
++++ b/src/DETHRACE/common/structur.c
+@@ -62,11 +62,14 @@ tU32 gLast_checkpoint_time;
+ // GLOBAL: CARM95 0x00551dbc
+ tRace_over_reason gRace_over_reason;
+ 
++// Local patch: the idle time comes from MenuIdleTimeout in dethrace.ini (seconds, 0 = never;
++// original: a fixed 30 seconds).
++#define MENU_IDLE_TIMEOUT (harness_game_config.menu_idle_timeout > 0 ? (tU32)harness_game_config.menu_idle_timeout : 0u)
+ #ifdef DETHRACE_FIX_BUGS
+ // This avoids the main menu fading out and reappearing when starting the game with -nocutscenes
+-#define MAIN_MENU_TIMEOUT (gCut_scene_override ? 0 : 30000u)
++#define MAIN_MENU_TIMEOUT (gCut_scene_override ? 0 : MENU_IDLE_TIMEOUT)
+ #else
+-#define MAIN_MENU_TIMEOUT 30000u
++#define MAIN_MENU_TIMEOUT MENU_IDLE_TIMEOUT
+ #endif
+ 
+ // IDA: int __cdecl NumberOfOpponentsLeft()
+diff --git a/src/DETHRACE/constants.h b/src/DETHRACE/constants.h
+index 7af41ae..6e70120 100644
+--- a/src/DETHRACE/constants.h
++++ b/src/DETHRACE/constants.h
+@@ -908,8 +908,6 @@ enum kEngineNoiseTypes {
+ #define WORLD_SCALE 6.9f
+ #define WORLD_SCALE_D 6.9
+ 
+-#define SHADOW_MAX_RENDER_DISTANCE 36.0f
+-
+ #define DOUBLESIDED_USER_FLAG (void*)12345
+ 
+ #define PHYSICS_STEP_TIME 40
+diff --git a/src/DETHRACE/pc-all/allsys.c b/src/DETHRACE/pc-all/allsys.c
+index 9085479..fe8d739 100644
+--- a/src/DETHRACE/pc-all/allsys.c
++++ b/src/DETHRACE/pc-all/allsys.c
+@@ -764,7 +764,9 @@ void PDAllocateActionReplayBuffer(char** pBuffer, tU32* pBuffer_size) {
+     tU32 required;
+ 
+     // TODO: tidy up
+-    lba = 15000000;
++    // Local patch: 120 MB instead of 15 MB. With far pedestrians many more of them are recorded
++    // every frame, which would otherwise make action replays much shorter.
++    lba = 120000000;
+     if (gReplay_override) {
+         *pBuffer = 0;
+         *pBuffer_size = 0;
+diff --git a/src/harness/harness.c b/src/harness/harness.c
+index 47dda79..d4017ab 100644
+--- a/src/harness/harness.c
++++ b/src/harness/harness.c
+@@ -13,6 +13,76 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
++#ifdef __linux__
++#include <unistd.h>
++#endif
++#ifdef _WIN32
++#include <io.h>
++#ifndef F_OK
++#define F_OK 0
++#endif
++__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void* hModule, char* lpFilename, unsigned long nSize);
++#endif
++
++// Local patch (portable install): if dethrace.ini sits next to the executable, use it,
++// and resolve relative [Games] directories against the executable's directory.
++static char gPortable_dir[1024];
++
++static int Harness_GetExeDir(char* out, size_t size) {
++#ifdef __linux__
++    char buf[1024];
++    char* slash;
++    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
++    if (n <= 0) {
++        return 0;
++    }
++    buf[n] = '\0';
++    slash = strrchr(buf, '/');
++    if (slash == NULL || (size_t)(slash - buf) + 1 > size) {
++        return 0;
++    }
++    *slash = '\0';
++    strcpy(out, buf);
++    return 1;
++#elif defined(_WIN32)
++    char buf[1024];
++    char* slash;
++    unsigned long n = GetModuleFileNameA(NULL, buf, sizeof(buf));
++    if (n == 0 || n >= sizeof(buf)) {
++        return 0;
++    }
++    buf[n] = '\0';
++    slash = strrchr(buf, '\\');
++    if (slash == NULL) {
++        slash = strrchr(buf, '/');
++    }
++    if (slash == NULL || (size_t)(slash - buf) + 1 > size) {
++        return 0;
++    }
++    *slash = '\0';
++    strcpy(out, buf);
++    return 1;
++#else
++    (void)out;
++    (void)size;
++    return 0;
++#endif
++}
++
++static int Harness_IsAbsolutePath(const char* p) {
++    return p[0] == '/' || p[0] == '\\' || (p[0] != '\0' && p[1] == ':');
++}
++
++// Local patch: PedestrianDistance = auto (follow the view distance) | original (11) | <world units>
++static float Harness_ParsePedDistance(const char* value) {
++    if (strcasecmp(value, "auto") == 0) {
++        return -1.0f;
++    }
++    if (strcasecmp(value, "original") == 0) {
++        return 0.0f;
++    }
++    return (float)atof(value);
++}
+ 
+ extern br_uint_32 gI_am_cheating;
+ extern int gSound_override;
+@@ -282,6 +352,12 @@ int Harness_Init(int* argc, char* argv[]) {
+     harness_game_config.volume_multiplier = 1.0f;
+     // start window in windowed mode
+     harness_game_config.start_full_screen = 1;
++    // local patch: open the window at 2x (1280x960), shrunk if it does not fit the screen
++    harness_game_config.window_scale = 2.0f;
++    // local patch: main menu replays the intro after 2 minutes idle (original: 30 seconds)
++    harness_game_config.menu_idle_timeout = 120000;
++    // local patch: pedestrians are drawn as far as the scenery (original: 11 units around the camera)
++    harness_game_config.ped_distance = -1.0f;
+     // Disable gore check emulation
+     harness_game_config.gore_check = 0;
+     // Disable "Sound Options" menu
+@@ -418,6 +494,15 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
+         } else if (strcasecmp(argv[i], "--window") == 0) {
+             harness_game_config.start_full_screen = 0;
+             consumed = 1;
++        } else if (strstr(argv[i], "--window-scale=") == argv[i]) {
++            harness_game_config.window_scale = atof(argv[i] + strlen("--window-scale="));
++            consumed = 1;
++        } else if (strstr(argv[i], "--menu-idle-timeout=") == argv[i]) {
++            harness_game_config.menu_idle_timeout = atoi(argv[i] + strlen("--menu-idle-timeout=")) * 1000;
++            consumed = 1;
++        } else if (strstr(argv[i], "--ped-distance=") == argv[i]) {
++            harness_game_config.ped_distance = Harness_ParsePedDistance(argv[i] + strlen("--ped-distance="));
++            consumed = 1;
+         } else if (strcasecmp(argv[i], "--gore-check") == 0) {
+             harness_game_config.gore_check = 1;
+             consumed = 1;
+@@ -468,7 +553,13 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+ 
+     if (strcmp(section, "Games") == 0) {
+         safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].name, name);
+-        safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].directory, value);
++        if (gPortable_dir[0] != '\0' && !Harness_IsAbsolutePath(value)) {
++            char resolved[1024];
++            snprintf(resolved, sizeof(resolved), "%s/%s", gPortable_dir, value);
++            safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].directory, resolved);
++        } else {
++            safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].directory, value);
++        }
+         harness_game_config.game_dirs_count++;
+     }
+ 
+@@ -484,6 +575,12 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+         harness_game_config.demo_timeout = i * 1000;
+     } else if (MATCH("General", "Windowed")) {
+         harness_game_config.start_full_screen = (value[0] == '0');
++    } else if (MATCH("General", "WindowScale")) {
++        harness_game_config.window_scale = atof(value);
++    } else if (MATCH("General", "MenuIdleTimeout")) {
++        harness_game_config.menu_idle_timeout = atoi(value) * 1000;
++    } else if (MATCH("General", "PedestrianDistance")) {
++        harness_game_config.ped_distance = Harness_ParsePedDistance(value);
+     } else if (MATCH("General", "Emulate3DFX")) {
+         harness_game_config.opengl_3dfx_mode = (value[0] == '1');
+     } else if (MATCH("General", "DefaultGame")) {
+@@ -541,10 +638,19 @@ int Harness_ProcessIniFile(void) {
+     int i;
+     char path[1024];
+ 
+-    if (OS_GetPrefPath(path, "dethrace")) {
+-        strcpy(path, "./");
++    gPortable_dir[0] = '\0';
++    if (Harness_GetExeDir(gPortable_dir, sizeof(gPortable_dir))) {
++        snprintf(path, sizeof(path), "%s/dethrace.ini", gPortable_dir);
++        if (access(path, F_OK) != 0) {
++            gPortable_dir[0] = '\0';
++        }
++    }
++    if (gPortable_dir[0] == '\0') {
++        if (OS_GetPrefPath(path, "dethrace")) {
++            strcpy(path, "./");
++        }
++        strcat(path, "dethrace.ini");
+     }
+-    strcat(path, "dethrace.ini");
+     LOG_INFO2("Loading ini file %s", path);
+ 
+     if (ini_parse(path, Harness_Ini_Callback, NULL) < 0) {
+diff --git a/src/harness/include/harness/config.h b/src/harness/include/harness/config.h
+index 3464244..ad9f895 100644
+--- a/src/harness/include/harness/config.h
++++ b/src/harness/include/harness/config.h
+@@ -51,6 +51,9 @@ typedef struct tHarness_game_config {
+     int enable_diagnostics;
+     float volume_multiplier;
+     int start_full_screen;
++    float window_scale; // local patch: initial window size = 640x480 * window_scale
++    int menu_idle_timeout; // local patch: ms of main-menu inactivity before the intro replays (0 = never)
++    float ped_distance; // local patch: pedestrian activation/draw distance; <0 = follow view distance, 0 = original (11)
+     int gore_check;
+     int sound_options;
+ 
+diff --git a/src/harness/platforms/sdl2.c b/src/harness/platforms/sdl2.c
+index c8fe416..eb796bd 100644
+--- a/src/harness/platforms/sdl2.c
++++ b/src/harness/platforms/sdl2.c
+@@ -84,7 +84,7 @@ static void calculate_viewport(int window_width, int window_height) {
+     float aspect_ratio;
+ 
+     aspect_ratio = (float)window_width / window_height;
+-    target_aspect_ratio = (float)gBack_screen->width / gBack_screen->height;
++    target_aspect_ratio = (float)render_width / render_height;
+ 
+     vp_width = window_width;
+     vp_height = window_height;
+@@ -97,8 +97,48 @@ static void calculate_viewport(int window_width, int window_height) {
+     }
+     viewport.x = (window_width - vp_width) / 2;
+     viewport.y = (window_height - vp_height) / 2;
+-    viewport.scale_x = (float)vp_width / gBack_screen->width;
+-    viewport.scale_y = (float)vp_height / gBack_screen->height;
++    viewport.scale_x = (float)vp_width / render_width;
++    viewport.scale_y = (float)vp_height / render_height;
++}
++
++// Local patch: window size helper.
++// The window is 640x480 (also for the 320x200 low-res mode) times a scale factor.
++// If that does not fit on the display, the scale is reduced in 0.5 steps (minimum 1x).
++static void scaled_window_size(int display, float scale, int* w, int* h) {
++    SDL_Rect usable;
++    int have_bounds;
++
++    if (scale < 1.0f) {
++        scale = 1.0f;
++    }
++    have_bounds = SDL2_GetDisplayUsableBounds(display < 0 ? 0 : display, &usable) == 0;
++    for (;;) {
++        *w = (int)(640 * scale + 0.5f);
++        *h = (int)(480 * scale + 0.5f);
++        // leave some room for the window frame and title bar
++        if (!have_bounds || scale <= 1.0f || (*w + 16 <= usable.w && *h + 64 <= usable.h)) {
++            break;
++        }
++        scale -= 0.5f;
++        if (scale < 1.0f) {
++            scale = 1.0f;
++        }
++    }
++}
++
++// Ctrl+Alt+1/2/3: resize the window to 1x / 1.5x / 2x of 640x480 (leaves fullscreen first)
++static void set_window_scale(float scale) {
++    int display, w, h;
++
++    if (SDL2_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) {
++        SDL2_SetWindowFullscreen(window, 0);
++    }
++    display = SDL2_GetWindowDisplayIndex(window);
++    scaled_window_size(display, scale, &w, &h);
++    SDL2_SetWindowSize(window, w, h);
++    SDL2_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display < 0 ? 0 : display), SDL_WINDOWPOS_CENTERED_DISPLAY(display < 0 ? 0 : display));
++    calculate_viewport(w, h);
++    LOG_INFO3("Window size set to %dx%d", w, h);
+ }
+ 
+ static int SDL2_Harness_SetWindowPos(void* hWnd, int x, int y, int nWidth, int nHeight) {
+@@ -136,6 +176,14 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+             if (event.key.windowID != SDL2_GetWindowID(window)) {
+                 continue;
+             }
++            // Local patch: Ctrl+Alt+1/2/3 = window size 1x / 1.5x / 2x. Not passed on to the game.
++            if ((event.key.keysym.scancode == SDL_SCANCODE_1 || event.key.keysym.scancode == SDL_SCANCODE_2 || event.key.keysym.scancode == SDL_SCANCODE_3)
++                && (event.key.keysym.mod & KMOD_CTRL) && (event.key.keysym.mod & KMOD_ALT) && !(event.key.keysym.mod & (KMOD_SHIFT | KMOD_GUI))) {
++                if (event.type == SDL_KEYDOWN && !event.key.repeat) {
++                    set_window_scale(event.key.keysym.scancode == SDL_SCANCODE_1 ? 1.0f : event.key.keysym.scancode == SDL_SCANCODE_2 ? 1.5f : 2.0f);
++                }
++                continue;
++            }
+             if (event.key.keysym.sym == SDLK_RETURN) {
+                 if (event.key.type == SDL_KEYDOWN) {
+                     if ((event.key.keysym.mod & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT | KMOD_GUI))) {
+@@ -165,7 +213,7 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+             break;
+ 
+         case SDL_WINDOWEVENT:
+-            if (event.window.event == SDL_WINDOWEVENT_RESIZED) {
++            if (event.window.event == SDL_WINDOWEVENT_RESIZED || event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                 calculate_viewport(event.window.data1, event.window.data2);
+             }
+             break;
+@@ -261,6 +309,11 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+         LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
+     }
+ 
++    // Local patch: scale the window (WindowScale in dethrace.ini, default 2 = 1280x960)
++    if (window_width == 640 && window_height == 480) {
++        scaled_window_size(0, harness_game_config.window_scale, &window_width, &window_height);
++    }
++
+     extra_window_flags = SDL_WINDOW_RESIZABLE;
+     if (harness_game_config.start_full_screen) {
+         extra_window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+@@ -325,10 +378,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+ 
+     SDL2_ShowCursor(SDL_DISABLE);
+ 
+-    viewport.x = 0;
+-    viewport.y = 0;
+-    viewport.scale_x = 1;
+-    viewport.scale_y = 1;
++    calculate_viewport(window_width, window_height);
+ }
+ 
+ static void SDL2_Harness_Swap(br_pixelmap* back_buffer) {
+diff --git a/src/harness/platforms/sdl2_syms.h b/src/harness/platforms/sdl2_syms.h
+index 1b05610..73d8c29 100644
+--- a/src/harness/platforms/sdl2_syms.h
++++ b/src/harness/platforms/sdl2_syms.h
+@@ -18,6 +18,9 @@
+     X(GetWindowSize, void, (SDL_Window*, int*, int*))                                   \
+     X(SetWindowFullscreen, int, (SDL_Window*, Uint32))                                  \
+     X(SetWindowSize, void, (SDL_Window*, int, int))                                     \
++    X(SetWindowPosition, void, (SDL_Window*, int, int))                                 \
++    X(GetWindowDisplayIndex, int, (SDL_Window*))                                        \
++    X(GetDisplayUsableBounds, int, (int, SDL_Rect*))                                    \
+     X(CreateRenderer, SDL_Renderer*, (SDL_Window*, int, Uint32))                        \
+     X(RenderClear, int, (SDL_Renderer*))                                                \
+     X(RenderCopy, int, (SDL_Renderer*, SDL_Texture*, const SDL_Rect*, const SDL_Rect*)) \

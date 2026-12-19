@@ -1,10 +1,13 @@
 # Nested git repository (tracked separately)
 /source/
 
-# Large game data, saves, and build tools
+# Large game data and saves
 /data/
 /saves/
-/tools/
+
+# Downloaded Windows SDL2 SDK (large; see README "Rebuilding") and temporary test folders
+/tools/windows/sdl2/
+/tools/.*/
 
 # Compiled binaries and DLLs
 /Carmageddon-Launcher

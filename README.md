@@ -76,6 +76,44 @@ scaled up. With the software renderer everything is scaled up.
 Fullscreen is borderless (desktop fullscreen), never exclusive. "Start in fullscreen" in the
 launcher picks which one you get at start. Ctrl+Alt+1/2/3 also leave fullscreen.
 
+## View distance and car detail
+
+In **Options → Detail**, **Scenery cut-off** controls how far you can see. **Distant** now
+selects 50 game units, the same value shipped with both games. Far, Nearer and Nearest
+still select 30, 25 and 20. Changing unrelated options preserves a custom distance.
+
+- **Shadows → All cars** lets active cars cast shadows out to the camera's view distance.
+  The original cut them off at 6 game units (about 41 m).
+- **Car complexity → Always** keeps opponents' close-up models at every distance. The
+  other choices still simplify distant models. Try **Usually** if a busy race slows down.
+- Smoke can originate out to the view distance around your car or the car you're watching.
+  The original limit was 25 units. The game can keep 64 smoke puffs, 64 sparks and 400
+  skid-mark segments at once, up from 25, 32 and 100.
+
+## Pedestrians in the distance
+
+In the original game, pedestrians only exist in a small area around the car (about 75 m in
+each direction), even though the town is drawn much further. That's why they suddenly "pop in"
+as you drive. Here they are drawn **as far as the scenery** instead, so you can see them far
+down the road. This is the "Far pedestrians" toggle in the launcher (`PedestrianDistance` in
+`dethrace.ini`: `auto` or `original`).
+
+- The distance follows the game's own view distance (**Options → Detail → Scenery cut-off**), so a shorter view
+  distance also means fewer far-away pedestrians.
+- Far-away pedestrians walk around and can be run over by opponents, just like nearby ones.
+  Action replays are recorded with them too (the replay memory was enlarged for that).
+  Only their shouting is limited to the original close range, so distant crowds don't use up
+  sound channels.
+- `original` gives you the exact 1997 behaviour.
+
+## Main menu going back to the intro
+
+If the main menu right after start-up is left untouched, the game plays the logos and intro
+again, like a shop-display demo. The original waited 30 seconds; here it waits **2 minutes**.
+Change it in the launcher ("Idle main menu replays the intro after": 30 s, 1 min, 2 min, 5 min,
+Never) or with `MenuIdleTimeout` (seconds, 0 = never). The menu you open with Escape during a
+career never does this. With "Videos" switched off it never happens either.
+
 ## Controls
 
 | Key | Action | | Key | Action |
@@ -112,6 +150,8 @@ both operating systems.
 | `PhysicsPerFrame` | Smooth physics | Smoother car movement than the original 40 ms physics step |
 | `[Sound] Enabled` | Sound and music | Sound effects and music |
 | `FPSLimit` | Frame-rate limit | 30/60/120/144/240, or 0 = off |
+| `MenuIdleTimeout` | Idle main menu replays the intro after | Seconds before the start-up menu goes back to the intro; 0 = never; default 120 |
+| `PedestrianDistance` | Far pedestrians | `auto` = draw them as far as the scenery (default), `original` = only near the car |
 
 ## Folder layout
 
@@ -133,8 +173,8 @@ Carmageddon/
 ## Windows notes
 
 - Copy the **whole folder** to the Windows PC (USB stick, network share, …) and run
-  `Carmageddon-Launcher.exe`. Nothing has to be installed. Windows 10 and 11 already include
-  the runtime it needs (UCRT).
+  `Carmageddon-Launcher.exe`. Nothing has to be installed: apart from `SDL2.dll` (in the
+  folder), the programs only use DLLs that are part of Windows.
 - Windows SmartScreen may warn the first time because the programs aren't signed:
   "More info → Run anyway".
 - Put the folder somewhere you can write to (e.g. `Documents` or `D:\Games`, not
@@ -152,12 +192,23 @@ Carmageddon/
   3dfx mode. The file was re-encoded; the original is kept as `VOODOO.TXT.method1-orig`.
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` were changed from the numpad
   layout to the WASD layout above. The originals are kept as `*.numpad-orig`.
-- **dethrace code (3 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (6 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
   3. Window size: `WindowScale` setting / `--window-scale=N` option (default 2), the
      Ctrl+Alt+1/2/3 keys, and the 3dfx picture now follows size changes made by the program.
+  4. Main-menu idle time: `MenuIdleTimeout` setting / `--menu-idle-timeout=N` (default 120 s,
+     original 30 s).
+  5. Pedestrian distance: `PedestrianDistance` setting / `--ped-distance=auto|original|N`
+     (default `auto` = the view distance, original 11 units). To go with it, the limit on
+     pedestrian sprites drawn per frame was raised from 100 to 1024, and the action-replay
+     memory from 15 MB to 120 MB. The recorder splits large groups into batches of up to
+     255 entries in the same frame. This prevents the “Something in the piping system
+     went odd” error when a large crowd comes into view.
+  6. Graphics detail and effects (see [View distance and car detail](#view-distance-and-car-detail)).
+     The distance selector handles values above 35, and action replay uses the full set of
+     smoke and spark slots.
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -171,12 +222,14 @@ tools/build-all.sh windows   # only Windows
 
 It builds dethrace and the launcher and copies the results into this folder.
 
-- **Linux** needs `cmake`, `gcc` and SDL2 (on Arch/CachyOS: `sdl2-compat`).
-- **Windows** is cross-compiled on Linux with MinGW-w64 (Arch/CachyOS: `mingw-w64-gcc`).
+- **Linux** needs `cmake`, `gcc` and SDL2 (Arch/CachyOS: `sdl2-compat`; Debian/Ubuntu:
+  `libsdl2-dev`).
+- **Windows** is cross-compiled on Linux with MinGW-w64 (Arch/CachyOS: `mingw-w64-gcc`;
+  Debian/Ubuntu: `gcc-mingw-w64-x86-64`).
   The Windows SDL2 development files (official SDL 2.32.10 MinGW release) are in
   `tools/windows/sdl2/`. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
 
-`source/` is a git checkout of dethrace v0.11.0 with the three local changes applied
+`source/` is a git checkout of dethrace v0.11.0 with the six local changes applied
 (`git diff` shows them). To move to a newer dethrace, check it out and run
 `git apply ../tools/dethrace-local-changes.patch`.
 
@@ -190,7 +243,7 @@ It builds dethrace and the launcher and copies the results into this folder.
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The three dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The six dethrace code changes |
 
 ## Legal
 
