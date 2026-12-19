@@ -878,10 +878,18 @@ index 3464244..37a2c16 100644
 +
  #endif
 diff --git a/src/harness/platforms/sdl2.c b/src/harness/platforms/sdl2.c
-index c8fe416..48d2ee7 100644
+index c8fe416..03440da 100644
 --- a/src/harness/platforms/sdl2.c
 +++ b/src/harness/platforms/sdl2.c
-@@ -84,7 +84,7 @@ static void calculate_viewport(int window_width, int window_height) {
+@@ -19,7 +19,6 @@ static SDL_GLContext* gl_context;
+ 
+ static int render_width, render_height;
+ 
+-static Uint32 last_frame_time;
+ 
+ static void (*gKeyHandler_func)(void);
+ 
+@@ -84,7 +83,7 @@ static void calculate_viewport(int window_width, int window_height) {
      float aspect_ratio;
  
      aspect_ratio = (float)window_width / window_height;
@@ -890,7 +898,7 @@ index c8fe416..48d2ee7 100644
  
      vp_width = window_width;
      vp_height = window_height;
-@@ -97,8 +97,55 @@ static void calculate_viewport(int window_width, int window_height) {
+@@ -97,8 +96,55 @@ static void calculate_viewport(int window_width, int window_height) {
      }
      viewport.x = (window_width - vp_width) / 2;
      viewport.y = (window_height - vp_height) / 2;
@@ -948,7 +956,7 @@ index c8fe416..48d2ee7 100644
  }
  
  static int SDL2_Harness_SetWindowPos(void* hWnd, int x, int y, int nWidth, int nHeight) {
-@@ -136,6 +183,14 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+@@ -136,6 +182,14 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
              if (event.key.windowID != SDL2_GetWindowID(window)) {
                  continue;
              }
@@ -963,7 +971,7 @@ index c8fe416..48d2ee7 100644
              if (event.key.keysym.sym == SDLK_RETURN) {
                  if (event.key.type == SDL_KEYDOWN) {
                      if ((event.key.keysym.mod & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT | KMOD_GUI))) {
-@@ -157,15 +212,15 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+@@ -157,15 +211,15 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
              }
  
              if (event.type == SDL_KEYDOWN) {
@@ -982,7 +990,50 @@ index c8fe416..48d2ee7 100644
                  calculate_viewport(event.window.data1, event.window.data2);
              }
              break;
-@@ -261,18 +316,44 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -220,19 +274,32 @@ static int SDL2_Harness_GetMousePosition(int* pX, int* pY) {
+     return 0;
+ }
+ 
++// Local patch: precise frame limiter. The original slept whole milliseconds and skipped
++// sleeps of 5 ms or less, so limits above ~160 fps did nothing and 120/144 were uneven.
++// Frames are now scheduled on the high-resolution counter: sleep until ~1.5 ms before the
++// deadline, then wait out the rest. If the game falls behind, the schedule restarts.
+ static void limit_fps(void) {
+-    Uint32 now = SDL2_GetTicks();
+-    if (last_frame_time != 0) {
+-        unsigned int frame_time = now - last_frame_time;
+-        last_frame_time = now;
+-        if (frame_time < 100) {
+-            int sleep_time = (1000 / harness_game_config.fps) - frame_time;
+-            if (sleep_time > 5) {
+-                gHarness_platform.Sleep(sleep_time);
+-            }
++    static Uint64 next_frame;
++    Uint64 freq = SDL2_GetPerformanceFrequency();
++    Uint64 period = freq / (Uint64)harness_game_config.fps;
++    Uint64 now = SDL2_GetPerformanceCounter();
++
++    if (next_frame == 0 || now > next_frame + period || next_frame > now + 2 * period) {
++        next_frame = now + period;
++        return;
++    }
++    for (;;) {
++        Uint64 left;
++        now = SDL2_GetPerformanceCounter();
++        if (now >= next_frame) {
++            break;
++        }
++        left = (next_frame - now) * 1000000 / freq; // microseconds
++        if (left > 1500) {
++            SDL2_Delay((Uint32)((left - 1000) / 1000));
+         }
+     }
+-    last_frame_time = SDL2_GetTicks();
++    next_frame += period;
+ }
+ 
+ static int SDL2_Harness_ShowErrorMessage(char* title, char* message) {
+@@ -261,18 +328,44 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
          LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
      }
  
@@ -1027,7 +1078,7 @@ index c8fe416..48d2ee7 100644
  
          if (window == NULL) {
              LOG_PANIC2("Failed to create window: %s", SDL2_GetError());
-@@ -293,6 +374,12 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -293,6 +386,12 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
          if (gl_context == NULL) {
              LOG_PANIC2("Failed to create OpenGL context: %s", SDL2_GetError());
          }
@@ -1040,7 +1091,7 @@ index c8fe416..48d2ee7 100644
          SDL2_GL_SetSwapInterval(1);
  
      } else {
-@@ -325,10 +412,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -325,10 +424,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
  
      SDL2_ShowCursor(SDL_DISABLE);
  
@@ -1053,10 +1104,19 @@ index c8fe416..48d2ee7 100644
  
  static void SDL2_Harness_Swap(br_pixelmap* back_buffer) {
 diff --git a/src/harness/platforms/sdl2_syms.h b/src/harness/platforms/sdl2_syms.h
-index 1b05610..dca3819 100644
+index 1b05610..20f48cc 100644
 --- a/src/harness/platforms/sdl2_syms.h
 +++ b/src/harness/platforms/sdl2_syms.h
-@@ -18,6 +18,9 @@
+@@ -8,6 +8,8 @@
+     X(Quit, void, (void))                                                               \
+     X(Delay, void, (Uint32))                                                            \
+     X(GetTicks, Uint32, (void))                                                         \
++    X(GetPerformanceCounter, Uint64, (void))                                            \
++    X(GetPerformanceFrequency, Uint64, (void))                                          \
+     X(GetError, const char*, (void))                                                    \
+     X(PollEvent, int, (SDL_Event*))                                                     \
+     X(ShowSimpleMessageBox, int, (Uint32, const char*, const char*, SDL_Window*))       \
+@@ -18,6 +20,9 @@
      X(GetWindowSize, void, (SDL_Window*, int*, int*))                                   \
      X(SetWindowFullscreen, int, (SDL_Window*, Uint32))                                  \
      X(SetWindowSize, void, (SDL_Window*, int, int))                                     \
@@ -1066,7 +1126,7 @@ index 1b05610..dca3819 100644
      X(CreateRenderer, SDL_Renderer*, (SDL_Window*, int, Uint32))                        \
      X(RenderClear, int, (SDL_Renderer*))                                                \
      X(RenderCopy, int, (SDL_Renderer*, SDL_Texture*, const SDL_Rect*, const SDL_Rect*)) \
-@@ -37,6 +40,7 @@
+@@ -37,6 +42,7 @@
      X(GL_CreateContext, SDL_GLContext, (SDL_Window*))                                   \
      X(GL_GetProcAddress, void*, (const char*))                                          \
      X(GL_SetAttribute, int, (SDL_GLattr, int))                                          \

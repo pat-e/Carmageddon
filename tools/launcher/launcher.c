@@ -883,7 +883,7 @@ static const char* SCALE_VALUES[] = { "1", "1.5", "2", "3" };
 static const char* SCALE_SIZES[] = { "640 x 480", "960 x 720", "1280 x 960", "1920 x 1440" };
 #define SCALE_COUNT 4
 
-static const char* FPS_LABELS[] = { "30", "60", "120", "144", "240", "Off" };
+static const char* FPS_LABELS[] = { "30", "60", "120", "144", "240", "Monitor" };
 static const int FPS_VALUES[] = { 30, 60, 120, 144, 240, 0 };
 #define FPS_COUNT 6
 
@@ -1159,8 +1159,9 @@ int main(int argc, char** argv) {
                     }
                     nk_layout_row_dynamic(ctx, 16, 1);
                     small_label(ctx, "In-game: Ctrl+Alt+1 / 2 / 3 = 1x / 1.5x / 2x", COL_GREY);
-                    nk_layout_row_dynamic(ctx, 22, 1);
+                    nk_layout_row(ctx, NK_DYNAMIC, 22, 2, rl);
                     nk_label(ctx, "Frame-rate limit", NK_TEXT_LEFT);
+                    small_label(ctx, "Monitor = your screen's refresh rate", COL_GREY);
                     nk_layout_row_dynamic(ctx, 28, FPS_COUNT);
                     for (k = 0; k < FPS_COUNT; k++) {
                         nk_bool sel = settings.fps_index == k;

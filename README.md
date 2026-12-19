@@ -161,7 +161,7 @@ both operating systems.
 | `Cutscenes` | Videos | Play the intro and in-between videos |
 | `PhysicsPerFrame` | Smooth physics | Smoother car movement than the original 40 ms physics step |
 | `[Sound] Enabled` | Sound and music | Sound effects and music |
-| `FPSLimit` | Frame-rate limit | 30/60/120/144/240, or 0 = off |
+| `FPSLimit` | Frame-rate limit | 30/60/120/144/240, or 0 = "Monitor": as fast as the screen refreshes (vsync), e.g. 144 on a 144 Hz monitor |
 | `MenuIdleTimeout` | Idle main menu replays the intro after | Seconds before the start-up menu goes back to the intro; 0 = never; default 120 |
 | `PedestrianDistance` | Far pedestrians | `auto` = draw them as far as the scenery (default), `original` = only near the car |
 
@@ -204,7 +204,7 @@ Carmageddon/
   3dfx mode. The file was re-encoded; the original is kept as `VOODOO.TXT.method1-orig`.
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` were changed from the numpad
   layout to the WASD layout above. The originals are kept as `*.numpad-orig`.
-- **dethrace code (9 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (10 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -233,6 +233,9 @@ Carmageddon/
      main 3D view (and its shadow pass) is drawn across the full window width with a camera
      aspect widened to match; HUD and menus stay 4:3. Touches BRender's OpenGL driver
      (`lib/BRender-v1.3.2/drivers/glrend`, a git submodule, see below).
+  10. Precise frame limiter: frames are scheduled on SDL's high-resolution counter. The
+     original slept whole milliseconds and skipped short sleeps, so 120/144/240 were uneven or
+     not limited at all. Measured on the build machine: 144.0 fps, slowest frame 7.2 ms.
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -254,7 +257,7 @@ It builds dethrace and the launcher and copies the results into this folder.
   `SDL2-devel-2.32.10-mingw.tar.gz`, unpacked) go in `tools/windows/sdl2/`. That folder is
   not in git (89 MB); download it again if it's missing. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
 
-`source/` is a git checkout of dethrace v0.11.0 with the nine local changes applied
+`source/` is a git checkout of dethrace v0.11.0 with the ten local changes applied
 (`git diff` shows them; they are also committed on the `local-patches` branch). The widescreen
 change also touches the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
 To move to a newer dethrace, check it out and run
@@ -271,7 +274,7 @@ To move to a newer dethrace, check it out and run
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The nine dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The ten dethrace code changes |
 | `tools/brender-local-changes.patch` | The widescreen change in BRender's OpenGL driver |
 
 ## Legal
