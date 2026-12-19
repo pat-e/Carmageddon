@@ -871,7 +871,7 @@ static void small_label(struct nk_context* ctx, const char* text, struct nk_colo
 }
 
 typedef struct {
-    nk_bool fullscreen, emulate3dfx, hires, cutscenes, physics, sound, far_peds;
+    nk_bool fullscreen, emulate3dfx, hires, cutscenes, physics, sound, far_peds, widescreen;
     int fps_index;
     int scale_index;
     int idle_index;
@@ -903,6 +903,7 @@ static void settings_load(Settings* s) {
     s->fullscreen = ini_get_int("General", "Windowed", 1) == 0;
     s->emulate3dfx = ini_get_int("General", "Emulate3DFX", 0) != 0;
     s->hires = ini_get_int("General", "Hires", 1) != 0;
+    s->widescreen = ini_get_int("General", "Widescreen", 1) != 0;
     s->cutscenes = ini_get_int("General", "Cutscenes", 0) != 0;
     s->physics = ini_get_int("General", "PhysicsPerFrame", 0) != 0;
     s->sound = ini_get_int("Sound", "Enabled", 1) != 0;
@@ -996,7 +997,7 @@ int main(int argc, char** argv) {
         /* Tall enough for every setting without scrolling, but never taller than the usable screen
            (the settings panel scrolls if it has to). */
         SDL_Rect usable;
-        win_h = 910;
+        win_h = 950;
         if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.h > 0 && usable.h - 40 < win_h) {
             win_h = usable.h - 40 < 560 ? 560 : usable.h - 40;
         }
@@ -1123,6 +1124,8 @@ int main(int argc, char** argv) {
                     "Windowed", 1);
                 toggle(ctx, "3dfx renderer", "Smooth, filtered textures (OpenGL)", &settings.emulate3dfx, "General",
                     "Emulate3DFX", 0);
+                toggle(ctx, "Widescreen", "3D fills wide screens; dashboard stays 4:3", &settings.widescreen, "General",
+                    "Widescreen", 0);
                 toggle(ctx, "High resolution", "640 x 480 instead of 320 x 200", &settings.hires, "General", "Hires", 0);
                 toggle(ctx, "Videos", "Intro and in-between cutscenes", &settings.cutscenes, "General", "Cutscenes", 0);
                 toggle(ctx, "Smooth physics", "Physics every frame (less judder)", &settings.physics, "General",

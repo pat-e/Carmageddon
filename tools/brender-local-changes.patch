@@ -1,0 +1,51 @@
+diff --git a/drivers/glrend/drv_ip.h b/drivers/glrend/drv_ip.h
+index 52796b7..dccf0eb 100644
+--- a/drivers/glrend/drv_ip.h
++++ b/drivers/glrend/drv_ip.h
+@@ -170,6 +170,7 @@ br_uint_8 DeviceGLTypeOrBits(br_uint_8 pixel_type, br_int_32 pixel_bits);
+ br_device_gl_getprocaddress_cbfn* DevicePixelmapGLGetGetProcAddress(br_device_pixelmap* self);
+ 
+ void DevicePixelmapGLGetViewport(br_device_pixelmap* self, int *x, int *y, float *width_multiplier, float *height_multiplier);
++extern float gGLRend_widescreen_factor; /* local patch: widescreen, see ext_procs.c */
+ 
+ void DevicePixelmapGLSwapBuffers(br_device_pixelmap* self);
+ 
+diff --git a/drivers/glrend/ext_procs.c b/drivers/glrend/ext_procs.c
+index 9e0dcff..9d25e8b 100644
+--- a/drivers/glrend/ext_procs.c
++++ b/drivers/glrend/ext_procs.c
+@@ -1,6 +1,13 @@
+ #include "drv.h"
+ #include <brassert.h>
+ 
++/*
++ * Local patch (dethrace widescreen): while > 1, scenes rendered into a full-width colour
++ * target are widened by this factor around the centre of the 4:3 picture. The game sets it
++ * only around its main 3D view (and widens that camera's aspect to match).
++ */
++float gGLRend_widescreen_factor = 1.0f;
++
+ br_device_gl_getprocaddress_cbfn* DevicePixelmapGLGetGetProcAddress(br_device_pixelmap* self) {
+     UASSERT(self->use_type == BRT_NONE);
+     return self->asFront.callbacks.get_proc_address;
+diff --git a/drivers/glrend/renderer.c b/drivers/glrend/renderer.c
+index c2bea41..6be3b2b 100644
+--- a/drivers/glrend/renderer.c
++++ b/drivers/glrend/renderer.c
+@@ -109,7 +109,15 @@ static void BR_CMETHOD_DECL(br_renderer_gl, sceneBegin)(br_renderer* self) {
+     }
+ 
+     DevicePixelmapGLGetViewport(colour_target->screen, &x, &y, &rx, &ry);
+-    glViewport(colour_target->pm_base_x * rx + x, base_y *ry + y, colour_target->pm_width * rx, colour_target->pm_height * ry);
++    if (gGLRend_widescreen_factor > 1.0f && colour_target->pm_base_x == 0
++        && colour_target->pm_width == colour_target->screen->pm_width) {
++        /* Local patch: widescreen, see ext_procs.c */
++        float w = colour_target->pm_width * rx;
++        glViewport(x - (gGLRend_widescreen_factor - 1.0f) * w / 2.0f + 0.5f, base_y * ry + y,
++            w * gGLRend_widescreen_factor + 0.5f, colour_target->pm_height * ry);
++    } else {
++        glViewport(colour_target->pm_base_x * rx + x, base_y *ry + y, colour_target->pm_width * rx, colour_target->pm_height * ry);
++    }
+ 
+     /* Bind the model UBO here, it's faster than doing it for each model group */
+     glBindBufferBase(GL_UNIFORM_BUFFER, hVideo->brenderProgram.blockBindingModel, hVideo->brenderProgram.uboModel);

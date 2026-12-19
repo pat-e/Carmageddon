@@ -57,7 +57,8 @@ slots in the game.)
 
 ## Window / fullscreen
 
-The game starts in a **1280×960 window** (2× the game's 640×480). If that doesn't fit on your
+The game starts **fullscreen** (`Windowed = 0`). Untick "Start in fullscreen" in the launcher
+to start in a **1280×960 window** instead (2× the game's 640×480). If that doesn't fit on your
 screen, it opens one step smaller automatically. Pick the start size under "Window size" in the
 launcher (1×, 1.5×, 2×, 3×), or set `WindowScale` in `dethrace.ini`. While playing:
 
@@ -68,10 +69,19 @@ launcher (1×, 1.5×, 2×, 3×), or set `WindowScale` in `dethrace.ini`. While p
 | Ctrl+Alt+3 | 1280×960 (2×) |
 | Alt+Enter | fullscreen on/off |
 
-You can also drag the window to any size; the picture keeps its 4:3 shape.
+You can also drag the window to any size.
 With the **3dfx renderer** a bigger window is a real resolution increase: the 3D world is drawn
 at the window's size, so edges get sharper. Menus, HUD and videos are 640×480 pictures and are
 scaled up. With the software renderer everything is scaled up.
+
+### Widescreen
+
+On a screen wider than 4:3 (e.g. 2560×1440), the **3dfx renderer** draws the 3D view across the
+whole width and you see more of the world at the sides; nothing is stretched (the vertical view
+angle stays as in the original). The dashboard, menus and videos are 640×480 pictures and stay
+4:3 in the middle. The rear-view mirror and a reduced in-game view size keep the original shape.
+Turn it off with "Widescreen" in the launcher (`Widescreen = 0`) to get the original 4:3 picture
+with black bars. The software renderer is always 4:3.
 
 Fullscreen is borderless (desktop fullscreen), never exclusive. "Start in fullscreen" in the
 launcher picks which one you get at start. Ctrl+Alt+1/2/3 also leave fullscreen.
@@ -145,6 +155,7 @@ both operating systems.
 | `Windowed` | Start in fullscreen (inverted) | 1 = start in a window, 0 = start fullscreen |
 | `WindowScale` | Window size | Window = 640×480 × this (1, 1.5, 2, 3, …); default 2 |
 | `Emulate3DFX` | 3dfx renderer | 1 = smooth OpenGL "3dfx" rendering, 0 = original software look |
+| `Widescreen` | Widescreen | 1 = 3D view fills wide windows/screens (default), 0 = 4:3 with black bars |
 | `Antialiasing` | Anti-aliasing | Smooth polygon edges with the 3dfx renderer: 0 = off, 2, 4 (default), 8 |
 | `Hires` | High resolution | 1 = 640×480, 0 = 320×200 |
 | `Cutscenes` | Videos | Play the intro and in-between videos |
@@ -193,7 +204,7 @@ Carmageddon/
   3dfx mode. The file was re-encoded; the original is kept as `VOODOO.TXT.method1-orig`.
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` were changed from the numpad
   layout to the WASD layout above. The originals are kept as `*.numpad-orig`.
-- **dethrace code (8 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (9 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -218,6 +229,10 @@ Carmageddon/
        vector on the stack (`GetBoundsEdge`), corrupting nearby collision data.
      - Speedometer/tachometer needle: at exactly 90° it read one entry past the cosine table.
      - Keyboard: an undefined bit shift for the highest key codes.
+  9. Widescreen: `Widescreen` setting / `--widescreen=0|1` (default on, 3dfx renderer). The
+     main 3D view (and its shadow pass) is drawn across the full window width with a camera
+     aspect widened to match; HUD and menus stay 4:3. Touches BRender's OpenGL driver
+     (`lib/BRender-v1.3.2/drivers/glrend`, a git submodule, see below).
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -239,9 +254,12 @@ It builds dethrace and the launcher and copies the results into this folder.
   `SDL2-devel-2.32.10-mingw.tar.gz`, unpacked) go in `tools/windows/sdl2/`. That folder is
   not in git (89 MB); download it again if it's missing. The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
 
-`source/` is a git checkout of dethrace v0.11.0 with the eight local changes applied
-(`git diff` shows them). To move to a newer dethrace, check it out and run
-`git apply ../tools/dethrace-local-changes.patch`.
+`source/` is a git checkout of dethrace v0.11.0 with the nine local changes applied
+(`git diff` shows them; they are also committed on the `local-patches` branch). The widescreen
+change also touches the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
+To move to a newer dethrace, check it out and run
+`git apply ../tools/dethrace-local-changes.patch`, then in `source/lib/BRender-v1.3.2`
+`git apply ../../../tools/brender-local-changes.patch`.
 
 ## Tools
 
@@ -253,7 +271,8 @@ It builds dethrace and the launcher and copies the results into this folder.
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The eight dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The nine dethrace code changes |
+| `tools/brender-local-changes.patch` | The widescreen change in BRender's OpenGL driver |
 
 ## Legal
 
