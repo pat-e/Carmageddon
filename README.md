@@ -6,46 +6,83 @@ open-source rebuild of the game's engine. It replaces the original DOS program a
 original game data. The folder is self-contained: you can move it anywhere or copy it to a
 Windows PC as-is.
 
-**No copyrighted game assets are included in this repository.** You need your own copy of
-**Carmageddon Max Pack** (available DRM-free on [GOG.com](https://www.gog.com/game/carmageddon_max_pack)),
-and can import the required files in one step using either the built-in launcher importer or
-the Python helper script below.
+**No copyrighted game assets are included in this repository.** Use your own original
+Carmageddon or Splat Pack CD-ROM, a full installation, or
+[Carmageddon Max Pack on GOG](https://www.gog.com/game/carmageddon_max_pack).
 
-## Getting the game data (GOG Max Pack)
+## Getting the game data
 
-1. **Get the game:** Buy and download **Carmageddon Max Pack** from
-   [GOG.com](https://www.gog.com/game/carmageddon_max_pack) (one purchase includes both
-   Carmageddon and the Splat Pack). You can use either:
-   - an **installed GOG folder** (e.g. `C:\GOG Games\Carmageddon Max Pack` from GOG Galaxy or
-     the GOG installer), or
-   - the **GOG offline `.exe` installer** (`setup_carmageddon_max_pack_*.exe`).
+Start `./Carmageddon-Launcher` (Linux) or `Carmageddon-Launcher.exe` (Windows), click
+**Import game data…**, select your source, then click **IMPORT GAME DATA**. You can also
+drag the source onto the launcher. Import the games in either order. If the other game
+is missing, the launcher suggests which disc to select next and reopens the image picker
+in the same folder.
 
-2. **Import the data** (choose whichever option you prefer):
+- **Original CD or installed DOS/Windows game** — select the mounted drive or folder
+  containing `DATA/`. The importer also looks inside `CARMA/`, `SPLAT/` and `CARSPLAT/`.
+  It identifies Splat Pack using the castle tracks, as dethrace does. Use a full install
+  if your CD stores the game in installer archives or your installed copy lacks race files.
+- **Disc image** — select an ISO9660 `.iso`, `.bin` or `.gog` with 2048-byte sectors or
+  raw 2352-byte sectors. You can also select a `.cue` whose first binary file is the data
+  track in the same folder, starting at sector zero. No mounting is necessary.
+- **GOG Max Pack** — select the offline `setup_carmageddon_max_pack_*.exe`, installed
+  Max Pack folder, or an individual game folder. Keep `GAME.GOG` and `SPLAT.GOG` beside
+  their installed `DATA/` folders. These images alone can lack the tracks and sprites.
 
-   **Option A — Built into the launcher (Linux and Windows)**
-   1. Start `./Carmageddon-Launcher` (Linux) or `Carmageddon-Launcher.exe` (Windows).
-   2. Click **Import GOG data…** in the top right (or **drag and drop** your GOG folder or
-      `.exe` installer straight onto the launcher window).
-   3. Browse to your installed GOG Max Pack folder or the offline `.exe` installer (both work
-      with no extra tools on either OS — the installer is unpacked by the launcher itself, see
-      below), leave the checkboxes as desired, and click **IMPORT GAME DATA**.
+Both command-line importers accept the same sources and options.
 
-   **Option B — Python helper script**
-   ```sh
-   python3 tools/import_gog.py /path/to/setup_carmageddon_max_pack_1.0_gog_....exe
-   # or with an already-installed GOG folder:
-   python3 tools/import_gog.py "/path/to/Carmageddon Max Pack"
-   ```
-   Optional flags:
-   - `--no-wasd` — keep the original 1997 numpad controls instead of switching to WASD.
-   - `--no-fill-splat-music` — keep only Splat Pack's 3 unique tracks instead of filling its
-     4 silent stub slots (`Track05–08.ogg`) from Carmageddon.
-   - `--dest DIR` — write `data/` into another folder.
-   - `--verify` — check that `data/carmageddon` and `data/splatpack` have all required files,
-     cutscenes and music tracks.
+```sh
+./Carmageddon-Launcher --import-gog /path/to/disc.iso
+python3 tools/import_gog.py /path/to/mounted-cd
+python3 tools/import_gog.py "/path/to/Carmageddon Max Pack"
+python3 tools/import_gog.py /path/to/setup_carmageddon_max_pack_1.0_gog_....exe
+```
 
-   *(The launcher also supports headless CLI import:
-   `./Carmageddon-Launcher --import-gog /path/to/gog-source`.)*
+- `--no-wasd` keeps the original numpad controls.
+- `--no-fill-splat-music` skips filling missing Splat Pack tracks during this import.
+- `--dest DIR` writes into a different package root.
+- `python3 tools/import_gog.py --verify` checks the core files of installed games
+  and reports the number of videos and music tracks (Ogg or WAV). Missing optional media does not fail the check.
+
+### Original CDs and music
+
+For music, select **the CUE sheet** (for example, `CARMAGEDDON.CUE` or
+`SPLAT PACK.CUE`) with all its BIN files in the same folder. Selecting the data BIN
+also works if a sibling CUE references it. Both importers read single-BIN and split
+multi-BIN discs, skip pregaps and audio shorter than ten seconds, and import tracks
+02–08 into the game's `MUSIC/` folder. Mounted data tracks and ISO files lack CD audio.
+The importer still copies videos from `DATA/CUTSCENE/` or `CUTSCENE/`.
+
+For Ogg Vorbis music, the launcher tries `ffmpeg` with libvorbis, then `oggenc` on
+PATH, then its built-in Vorbis encoder. No extra software is needed. If all three
+fail, it saves stereo PCM WAV files (about 10 MiB per minute). The Python importer
+tries the same external tools and falls back directly to WAV. Both formats play in
+dethrace. Re-importing a track replaces the old format.
+
+By default, the importer fills Splat Pack's missing tracks 05–08 from the installed
+Carmageddon music, even if you import Carmageddon second. To skip this step, clear
+**Fill missing Splat Pack tracks 5-8 from Carmageddon** or use `--no-fill-splat-music`.
+
+### German robot and UK zombie editions
+
+Some [German retail CDs](https://ogdb.eu/index.php?articleid=146&section=article)
+carry both variants. A [contemporary report](https://community.fortunecity.ws/roswell/quatermass/1/old_snippets.htm)
+also describes alternate pedestrian definitions. Import sets `BoringMode` and `GoreCheck`
+off in the package's `dethrace.ini` for both games. This selects `PEDESTRN.TXT`,
+`SOUND/SOUND.TXT` and the normal blood effects in dethrace. German language settings
+are independent. The importer leaves the source disc and installation unchanged.
+
+If the active pedestrian file is missing or starts with recognizable robot or zombie
+definitions, the importer checks `BORING.TXT` for human definitions and `PIXELMAP/`
+for the matching NIK sprite. When both are present it uses that file for the imported
+`PEDESTRN.TXT`. Having robot sprites alongside humans is normal even in Max Pack.
+
+These checks use filenames and definitions. They cannot identify every recolored sprite,
+verify every sound, or restore missing artwork, voices or an edited intro. If humans or
+sounds are missing, import your own blood-patched installation or GOG copy. You can
+also place a compatible extracted patch in `BLOODPATCH/DATA/` beside the game's
+`DATA/` folder before importing the folder. Both importers overlay those files when
+`BLOODPATCH/DATA/PEDESTRN.TXT` exists. They never run patch executables.
 
 ### What the importer does
 
@@ -84,7 +121,7 @@ the Python helper script below.
 
 ### Verifying or troubleshooting the import
 
-Run `python3 tools/import_gog.py --verify` to confirm both games report `11 cutscenes, 7 music tracks`.
+A full GOG Max Pack import with default options reports `11 cutscenes, 7 music tracks` per game.
 If something looks off (missing videos or music), re-running the importer over the same folder
 is safe and preserves your saves.
 
@@ -100,7 +137,7 @@ The easiest way is the **launcher**:
 ![launcher](tools/launcher/screenshot.png)
 
 The launcher lets you:
-- **import the game data** from a GOG Max Pack folder or `.exe` installer (drag & drop works too).
+- **import the game data** from a CD, image, installed folder or GOG installer (drag & drop works too).
 - pick **Carmageddon** or **Splat Pack** and press **PLAY**. The launcher closes and the game starts
   on the same monitor the launcher was on.
 - change the most useful **settings** with toggles. They are saved straight to `dethrace.ini` and
@@ -283,18 +320,18 @@ Carmageddon/
 
 - **Music:** Ogg Vorbis tracks (`data/*/MUSIC/Track02–08.ogg`) are imported directly from the
   GOG Max Pack (with Splat Pack's 4 silent stub slots filled from Carmageddon by default).
-  For raw BIN/CUE CD rips, `tools/cue_extract.py` can extract and convert audio tracks to
-  Vorbis (dethrace only plays Vorbis, not Opus).
+  BIN/CUE imports extract CD audio automatically. The engine looks for each track as
+  Ogg Vorbis first and then as PCM WAV.
 - **Videos:** the cutscene videos (`DATA/CUTSCENE/*.SMK`) are extracted automatically from
   GOG's `GAME.GOG` and `SPLAT.GOG` disc images.
 - **3dfx fix (non-GOG CD installs):** on mixed DOS + 1997 3dfx-patch installs where
   `DATA/RACES/VOODOO.TXT` uses a different obfuscation scheme from the rest of the files,
-  `tools/carma_txt.py` can re-encode it. On the GOG Max Pack this is not needed because all
-  Carmageddon `.TXT` files already use the same scheme.
+  the importer compares tab separators under both schemes and re-encodes the imported
+  copy when it detects a mismatch with `GENERAL.TXT`.
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` can be switched from the
   numpad layout to the WASD layout above (done automatically during import unless disabled;
   the originals are kept as `*.numpad-orig`).
-- **dethrace code (14 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (15 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -342,6 +379,8 @@ Carmageddon/
   14. Cutscenes INI setting: wires `[General] Cutscenes` in `dethrace.ini` to
      `gCut_scene_override` so disabling **Videos** in the launcher (or setting
      `Cutscenes = 0`) skips the intro and pre-race cutscenes.
+  15. Original CDs without `DATA/PIXELMAP/SMOKE.PIX` use the software renderer automatically.
+      Other games keep the selected 3dfx setting.
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -357,6 +396,10 @@ It builds dethrace and the launcher and copies the results into this folder. On 
 (when `source/` does not exist yet), `build-all.sh` automatically clones `dethrace` v0.11.0
 (including the BRender submodule) and applies `tools/dethrace-local-changes.patch` and
 `tools/brender-local-changes.patch`.
+
+CMake downloads Xiph's libogg 1.3.5 and libvorbis 1.3.7 on the first build, checks
+their SHA-256 hashes and caches the archives in `tools/.vendor-cache/` for offline
+rebuilds. All three build paths link the codecs statically into the launcher.
 
 ### Build dependencies
 
@@ -425,7 +468,7 @@ The CMake toolchain file is `tools/windows/mingw-w64-x86_64.cmake`.
 ### Packaging a release (without game data)
 
 To build clean `.tar.gz` and `.zip` release archives (binaries, launcher, scripts, `README.md`,
-`tools/import_gog.py`, and license files — with **no** `data/`, `saves/`, or GOG installer):
+the Python import, text and CD audio helpers, and license files — with **no** `data/`, `saves/`, or GOG installer):
 
 ```sh
 tools/make-release.sh              # rebuilds Linux + Windows and writes dist/
@@ -434,8 +477,8 @@ tools/make-release.sh --no-build   # packages already-built binaries into dist/
 
 ### Updating dethrace
 
-`source/` is a git checkout of dethrace v0.11.0 with the fourteen local changes applied
-(`git diff` shows them; they are also committed on the `local-patches` branch). The widescreen
+`source/` is a git checkout of dethrace v0.11.0 with the fifteen local changes applied
+(`git diff v0.11.0` shows them on the `local-patches` branch). The widescreen
 change also touches the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
 To move to a newer dethrace, check it out and run
 `git apply ../tools/dethrace-local-changes.patch`, then in `source/lib/BRender-v1.3.2`
@@ -445,15 +488,16 @@ To move to a newer dethrace, check it out and run
 
 | File | Purpose |
 |---|---|
-| `tools/import_gog.py` | Import Carmageddon + Splat Pack assets from a GOG `.exe` installer or installed folder, and verify `data/` |
+| `tools/import_gog.py` | Import original CD or GOG game data and verify `data/` |
+| `tools/test_import.py` | Test both importers after building the Linux launcher, plus the Windows launcher if Wine and the EXE are available |
 | `tools/build-all.sh` | Rebuild dethrace and the launcher for Linux and Windows |
 | `tools/make-release.sh` | Build and package clean, asset-free `.tar.gz` and `.zip` archives into `dist/` for GitHub Releases |
-| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, built-in GOG importer in `gog_import.h`, built-in Inno Setup extractor in `inno_extract.h`, DejaVu Sans font) |
+| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, CD and GOG importer in `gog_import.h` and `cd_data.h`, built-in Inno Setup extractor in `inno_extract.h`, DejaVu Sans font) |
 | `tools/windows/` | Windows cross-compile toolchain file and SDL2 for MinGW |
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The fourteen dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The fifteen dethrace code changes |
 | `tools/brender-local-changes.patch` | The widescreen change in BRender's OpenGL driver |
 
 ## Legal
@@ -469,6 +513,9 @@ To move to a newer dethrace, check it out and run
   dethrace’s `packaging/icon_source.png` under the same license.
 - The **launcher** uses SDL2 (zlib license), Nuklear (public domain / MIT), and the DejaVu
   fonts (free license, see `tools/launcher/vendor/LICENSE-DejaVu`).
+- The launcher's CD audio encoder uses Xiph.Org Foundation's **libogg**, **libvorbis**
+  and **libvorbisenc** under the BSD-3-Clause license. See
+  `tools/launcher/vendor/LICENSE-Ogg-Vorbis` or `LICENSE-Ogg-Vorbis` in release archives.
 - The launcher's built-in GOG installer extractor (`tools/launcher/inno_extract.h`) is original
   code under this repository's license and contains no third-party code. It was written from
   the Inno Setup format as documented by Daniel Scharrer's

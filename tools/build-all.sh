@@ -32,9 +32,8 @@ else
     what=${1:-all}
 fi
 
-# The launcher is a single translation unit (launcher.c + header-only gog_import.h,
-# inno_extract.h and vendor/). GOG .exe installer unpacking (Inno Setup, LZMA/LZMA2,
-# zlib) is built in, so it needs only SDL2 - no innoextract, liblzma, zlib or Boost.
+# The launcher links the CD audio codecs statically. Installer unpacking is
+# built into launcher.c via gog_import.h and inno_extract.h.
 CFLAGS_LAUNCHER="-O2 -Wall -Wno-unused-function -Wno-format-truncation"
 DETHRACE_REPO="https://github.com/dethrace-labs/dethrace.git"
 DETHRACE_TAG="v0.11.0"
@@ -50,6 +49,13 @@ ensure_source() {
     git -C "$src/lib/BRender-v1.3.2" apply "$tools/brender-local-changes.patch"
 }
 
+build_launcher_audio() {
+    audio="$1/launcher-audio"
+    shift
+    cmake -S "$tools/launcher/vendor" -B "$audio" -DCMAKE_BUILD_TYPE=Release "$@" >/dev/null
+    cmake --build "$audio" -j "$jobs"
+}
+
 build_linux() {
     if [ "$is_msys2" -eq 1 ]; then
         echo "error: Linux binaries must be built on Linux (you are in MSYS2)." >&2
@@ -62,8 +68,10 @@ build_linux() {
     install -m 755 "$src/build/dethrace" "$root/dethrace"
 
     echo "== Linux: launcher"
+    build_launcher_audio "$src/build"
     # shellcheck disable=SC2046
     gcc $CFLAGS_LAUNCHER -o "$root/Carmageddon-Launcher" "$tools/launcher/launcher.c" \
+        -I"$audio/include" "$audio/libxiph.a" \
         $(sdl2-config --cflags --libs) -lm
 }
 
@@ -76,22 +84,23 @@ build_windows_msys2() {
 
     echo "== Windows (MSYS2 ${MSYSTEM:-MINGW}): dethrace.exe"
     if command -v ninja >/dev/null 2>&1; then
-        cmake -S "$src" -B "$src/build-msys2" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" >/dev/null
+        generator=Ninja
     else
-        cmake -S "$src" -B "$src/build-msys2" -G "MinGW Makefiles" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" >/dev/null
+        generator="MinGW Makefiles"
     fi
+    cmake -S "$src" -B "$src/build-msys2" -G "$generator" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" >/dev/null
     cmake --build "$src/build-msys2" -j "$jobs"
     install -m 755 "$src/build-msys2/dethrace.exe" "$root/dethrace.exe"
 
     echo "== Windows (MSYS2 ${MSYSTEM:-MINGW}): launcher"
+    build_launcher_audio "$src/build-msys2" -G "$generator"
     windres -I"$tools/launcher" "$tools/launcher/launcher.rc" -o "$src/build-msys2/launcher-icon.o"
     # shellcheck disable=SC2046
     gcc $CFLAGS_LAUNCHER -static-libgcc \
         -o "$root/Carmageddon-Launcher.exe" "$tools/launcher/launcher.c" \
+        -I"$audio/include" "$audio/libxiph.a" \
         "$src/build-msys2/launcher-icon.o" \
         $(sdl2-config --cflags --libs) -mwindows -lshell32 -lcomdlg32 -lole32 -lm
 
@@ -115,9 +124,11 @@ build_windows_cross() {
     install -m 755 "$src/build-windows/dethrace.exe" "$root/dethrace.exe"
 
     echo "== Windows (cross-compile): launcher"
+    build_launcher_audio "$src/build-windows" -DCMAKE_TOOLCHAIN_FILE="$tools/windows/mingw-w64-x86_64.cmake"
     x86_64-w64-mingw32-windres -I"$tools/launcher" "$tools/launcher/launcher.rc" -o "$src/build-windows/launcher-icon.o"
-    x86_64-w64-mingw32-gcc $CFLAGS_LAUNCHER -I"$sdl_win/include/SDL2" \
+    x86_64-w64-mingw32-gcc $CFLAGS_LAUNCHER -static-libgcc -I"$sdl_win/include/SDL2" \
         -o "$root/Carmageddon-Launcher.exe" "$tools/launcher/launcher.c" \
+        -I"$audio/include" "$audio/libxiph.a" \
         "$src/build-windows/launcher-icon.o" \
         -L"$sdl_win/lib" -lmingw32 -lSDL2main -lSDL2 -mwindows -lshell32 -lcomdlg32 -lole32 -lm
     install -m 644 "$sdl_win/bin/SDL2.dll" "$root/SDL2.dll"

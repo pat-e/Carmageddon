@@ -1,31 +1,21 @@
 #!/usr/bin/env python3
-"""Import Carmageddon Max Pack game data from a GOG.com copy into data/.
+"""Import original Carmageddon / Splat Pack CDs or GOG Max Pack into data/.
 
-Accepts either:
-  - the GOG offline Windows installer (.exe, Inno Setup) — unpacked using
-    `innoextract` (no Wine or Windows required), OR
-  - an already-installed GOG Carmageddon Max Pack folder (containing CARMA/
-    and CARSPLAT/, e.g. "C:\\GOG Games\\Carmageddon Max Pack").
-
-Copies only the game assets that dethrace needs (DATA/ and MUSIC/) into
-<dest>/data/carmageddon and <dest>/data/splatpack, leaving out DOS executables,
-DOSBox, Glide drivers, and disc images. Extracts cutscenes (*.SMK) and default
-keymaps directly from GAME.GOG / SPLAT.GOG (ISO9660 inside MODE1/2352), preserves
-existing DATA/SAVEGAME/ files, keeps all full Ogg Vorbis music tracks (filling
-Splat Pack's 4 silent stub tracks 5-8 from Carmageddon by default), and
-optionally applies the WASD keymap layout (keeping *.numpad-orig backups).
-
-Usage:
-  import_gog.py SOURCE [--dest DIR] [--no-wasd] [--no-fill-splat-music]
-  import_gog.py --verify [--dest DIR]
+Select a mounted or installed game folder, ISO/BIN/CUE/GOG image, or GOG
+offline .exe (requires innoextract). See --help for options.
 """
 import argparse
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import wave
+from pathlib import Path
+
+from carma_txt import decode_line, encode_line
 
 # Minimum size (bytes) for a real Ogg Vorbis music track.
 # GOG's CARMA/MUSIC/Track09.ogg (4.3 KB) and CARSPLAT/MUSIC/Track05-09.ogg (4.5 KB)
@@ -91,8 +81,8 @@ def detect_iso_layout(fh):
     return None
 
 
-def extract_iso_data(img_path, dst_game_dir):
-    """Extract all DATA/* files from a GAME.GOG / SPLAT.GOG disc image."""
+def extract_iso_data(img_path, dst_game_dir, *, standalone=False):
+    """Keep game wrappers for standalone images, merge GOG defaults under DATA."""
     extracted = 0
     with open(img_path, "rb") as fh:
         layout = detect_iso_layout(fh)
@@ -125,6 +115,8 @@ def extract_iso_data(img_path, dst_game_dir):
 
         def walk(lba, length, rel_parts):
             nonlocal extracted
+            if len(rel_parts) > 12 or length > 4 * 1024 * 1024:
+                raise RuntimeError("Invalid ISO directory")
             dir_bytes = read_extent(lba, length)
             pos = 0
             while pos < length:
@@ -143,30 +135,26 @@ def extract_iso_data(img_path, dst_game_dir):
                 raw_name = rec[33:33 + nlen]
                 if raw_name in (b"\x00", b"\x01"):
                     continue
-                name = raw_name.decode("latin-1").split(";")[0].rstrip(".")
-                if not name:
-                    continue
+                name = raw_name.decode("latin-1").split(";")[0].rstrip(".").upper()
+                if not name or any(c in name for c in "/\\:\0") or name.endswith(" "):
+                    raise RuntimeError("Invalid filename in disc image")
                 parts = rel_parts + [name]
+                offset = int(parts[0] in WRAPPERS)
+                if offset and not standalone:
+                    continue
+                inner = parts[offset:]
+                if inner and inner[0] not in ("DATA", "CUTSCENE"):
+                    continue
+                if inner[:2] in (["DATA", "SAVEGAME"], ["DATA", "PATHS.TXT"]):
+                    continue
                 if flags & 2:
-                    # Only descend into DATA/ (or root)
-                    if len(parts) == 1 and parts[0].upper() != "DATA":
-                        continue
-                    if len(parts) >= 2 and parts[0].upper() == "DATA" and parts[1].upper() == "SAVEGAME":
-                        continue
                     walk(flba, flen, parts)
-                else:
-                    if not parts or parts[0].upper() != "DATA":
-                        continue
-                    if len(parts) >= 2 and parts[1].upper() == "SAVEGAME":
-                        continue
-                    # GAME.GOG contains a blank CD-only PATHS.TXT placeholder that causes
-                    # dethrace to think the game isn't fully installed ("Can't find the CD").
-                    if len(parts) == 2 and parts[1].upper() == "PATHS.TXT":
-                        continue
-                    # Canonicalize top-level "DATA" uppercase
-                    out_parts = ["DATA"] + parts[1:]
+                elif len(inner) > 1:
+                    out_parts = parts[:offset] + (["DATA"] if inner[0] == "CUTSCENE" else []) + inner
                     out_path = os.path.join(dst_game_dir, *out_parts)
                     os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                    if os.path.exists(out_path):
+                        os.chmod(out_path, 0o644)
                     with open(out_path, "wb") as out_fh:
                         rem = flen
                         sec = flba
@@ -182,44 +170,71 @@ def extract_iso_data(img_path, dst_game_dir):
     return extracted
 
 
-def copy_loose_data(src_data_dir, dst_data_dir):
+def copy_loose_data(src_data_dir, dst_data_dir, *, videos=False):
     """Recursively copy loose DATA/ files, never touching SAVEGAME/."""
     copied = 0
     for root, dirs, files in os.walk(src_data_dir):
         rel = os.path.relpath(root, src_data_dir)
         # Skip SAVEGAME directory to protect existing player saves
         dirs[:] = [d for d in dirs if not (rel == "." and d.upper() == "SAVEGAME")]
-        target_dir = dst_data_dir if rel == "." else os.path.join(dst_data_dir, rel)
+        target_dir = dst_data_dir if rel == "." else os.path.join(dst_data_dir, rel.upper())
         os.makedirs(target_dir, exist_ok=True)
         for fn in files:
+            if fn.lower().endswith(".numpad-orig"):
+                continue
+            if (rel == "." and fn.upper() == "SAVEGAME") or (videos and not fn.upper().endswith(".SMK")):
+                continue
             src = os.path.join(root, fn)
-            dst = os.path.join(target_dir, fn)
+            if rel == "." and fn.upper() == "PATHS.TXT" and not Path(src).read_bytes().strip(b"@ \t\r\n\0"):
+                continue
+            dst = os.path.join(target_dir, fn.upper())
+            if os.path.exists(dst):
+                os.chmod(dst, 0o644)
             shutil.copy2(src, dst)
+            os.chmod(dst, 0o644)
             copied += 1
     return copied
 
 
-def copy_music(src_music_dir, dst_music_dir, fallback_music_dir=None):
-    """Copy real Ogg Vorbis tracks (Track02..08.ogg), skipping silent stubs.
+def music_track(directory, num):
+    """Prefer Vorbis, as in miniaudio. GOG's short silent files are stubs."""
+    for ext in ("ogg", "wav"):
+        track = find_ci(directory, f"Track{num:02d}.{ext}")
+        if not track or not os.path.isfile(track):
+            continue
+        if os.path.getsize(track) >= MIN_REAL_TRACK_BYTES:
+            return Path(track)
+        # A low-complexity CD track can compress below 64 KiB. Check the
+        # final Ogg page's PCM sample count before discarding it as a stub.
+        if ext == "ogg":
+            data = Path(track).read_bytes()
+            page = data.rfind(b"OggS")
+            if page >= 0 and len(data) >= page + 27 and data[page + 5] & 4:
+                if int.from_bytes(data[page + 6:page + 14], "little", signed=True) >= 441000:
+                    return Path(track)
+    return None
 
-    If `fallback_music_dir` is given (e.g. CARMA/MUSIC for Splat Pack), any
-    missing or silent-stub track in Track02..08.ogg is filled from the fallback.
-    """
-    os.makedirs(dst_music_dir, exist_ok=True)
-    own_count = 0
-    filled_count = 0
-    for num in range(2, 9):
-        canon = f"Track{num:02d}.ogg"
-        src = find_ci(src_music_dir, canon) if src_music_dir else None
-        if src and os.path.isfile(src) and os.path.getsize(src) >= MIN_REAL_TRACK_BYTES:
-            shutil.copy2(src, os.path.join(dst_music_dir, canon))
-            own_count += 1
-        elif fallback_music_dir:
-            fb = find_ci(fallback_music_dir, canon)
-            if fb and os.path.isfile(fb) and os.path.getsize(fb) >= MIN_REAL_TRACK_BYTES:
-                shutil.copy2(fb, os.path.join(dst_music_dir, canon))
-                filled_count += 1
-    return own_count, filled_count
+
+def copy_music(source, dest, *, fill=False):
+    dest.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for num in range(5 if fill else 2, 9):
+        if fill and music_track(dest, num):
+            continue
+        track = music_track(source, num)
+        if not track:
+            continue
+        ext = track.suffix.lower()
+        dst = dest / f"Track{num:02d}{ext}"
+        if dst.exists():
+            dst.chmod(0o644)
+        shutil.copyfile(track, dst)
+        stale = find_ci(dest, dst.with_suffix(".wav" if ext == ".ogg" else ".ogg").name)
+        if stale and os.path.isfile(stale):
+            os.chmod(stale, 0o644)
+            os.unlink(stale)
+        count += 1
+    return count
 
 
 def apply_wasd_keymap(dst_data_dir):
@@ -229,7 +244,7 @@ def apply_wasd_keymap(dst_data_dir):
         path = find_ci(dst_data_dir, name)
         if not path or not os.path.isfile(path):
             continue
-        vals = [int(x) for x in open(path, "r", encoding="latin-1").read().split()]
+        vals = [int(x) for x in Path(path).read_bytes().split()]
         if len(vals) != 67:
             raise RuntimeError(f"{path}: expected 67 keymap entries, got {len(vals)}")
         backup = path + ".numpad-orig"
@@ -237,131 +252,300 @@ def apply_wasd_keymap(dst_data_dir):
             shutil.copy2(path, backup)
         for slot, key_name in WASD_CHANGES.items():
             vals[slot] = WASD_KEY[key_name]
+        if os.path.exists(path):
+            os.chmod(path, 0o644)
         with open(path, "wb") as fh:
             fh.write(b"".join(b"%d\r\n" % v for v in vals))
         updated += 1
     return updated
 
 
-def locate_gog_games(root_dir):
-    """Locate CARMA and/or CARSPLAT directories inside a GOG folder or extract."""
-    candidates = [root_dir]
-    app_dir = find_ci(root_dir, "app")
-    if app_dir and os.path.isdir(app_dir):
-        candidates.append(app_dir)
-
-    carma = None
-    splat = None
-    for base in candidates:
-        c = find_ci(base, "CARMA")
-        s = find_ci(base, "CARSPLAT")
-        if c and os.path.isdir(c) and find_ci(c, "DATA"):
-            carma = c
-        if s and os.path.isdir(s) and find_ci(s, "DATA"):
-            splat = s
-        if carma or splat:
-            break
-
-    # Also allow pointing directly at a single CARMA/ or CARSPLAT/ directory
-    if not carma and not splat and find_ci(root_dir, "DATA"):
-        if find_ci(root_dir, "SPLAT.GOG") or os.path.basename(root_dir).upper() == "CARSPLAT":
-            splat = root_dir
-        elif find_ci(root_dir, "GAME.GOG") or os.path.basename(root_dir).upper() == "CARMA":
-            carma = root_dir
-
-    return carma, splat
+WRAPPERS = ("CARMA", "CARSPLAT", "SPLAT")
+GAMES = {"carmageddon": ("Carmageddon", "GAME.GOG"), "splatpack": ("Splat Pack", "SPLAT.GOG")}
 
 
-def import_single_game(label, src_dir, iso_name, dst_dir, fallback_music_dir, apply_wasd):
-    """Import one game (Carmageddon or Splat Pack) into dst_dir."""
-    os.makedirs(dst_dir, exist_ok=True)
-    dst_data = os.path.join(dst_dir, "DATA")
-    dst_music = os.path.join(dst_dir, "MUSIC")
-
-    iso_path = find_ci(src_dir, iso_name)
-    iso_count = 0
-    if iso_path and os.path.isfile(iso_path):
-        print(f"[{label}] Extracting cutscenes & defaults from {os.path.basename(iso_path)}...")
-        iso_count = extract_iso_data(iso_path, dst_dir)
-    else:
-        print(f"[{label}] Note: {iso_name} not found in {src_dir}; skipping disc image extraction.")
-
-    src_data = find_ci(src_dir, "DATA")
-    if not src_data or not os.path.isdir(src_data):
-        raise RuntimeError(f"[{label}] DATA/ directory not found in {src_dir}")
-    print(f"[{label}] Copying DATA/ files...")
-    loose_count = copy_loose_data(src_data, dst_data)
-
-    src_music = find_ci(src_dir, "MUSIC")
-    print(f"[{label}] Copying MUSIC/ tracks...")
-    own_tracks, filled_tracks = copy_music(src_music, dst_music, fallback_music_dir)
-
-    # Ensure empty SAVEGAME directory exists (never deleting existing saves)
-    os.makedirs(os.path.join(dst_data, "SAVEGAME"), exist_ok=True)
-
-    wasd_count = 0
-    if apply_wasd:
-        wasd_count = apply_wasd_keymap(dst_data)
-
-    music_note = f"{own_tracks} tracks"
-    if filled_tracks:
-        music_note += f" + {filled_tracks} filled from Carmageddon"
-    wasd_note = ", WASD keymap applied" if wasd_count else ""
-    print(f"[{label}] Done: {loose_count} loose DATA files, {iso_count} disc-image files, {music_note}{wasd_note}.")
+SECTOR = 2352
 
 
-def verify_install(dest_root):
-    """Check that data/carmageddon and data/splatpack contain the expected assets."""
-    required_files = [
-        "DATA/GENERAL.TXT",
-        "DATA/RACES.TXT",
-        "DATA/RACES/VOODOO.TXT",
-        "DATA/KEYMAP_0.TXT",
-        "DATA/DKEYMAP0.TXT",
-        "DATA/OPTIONS.TXT",
-        "DATA/CUTSCENE/MIX_INTR.SMK",
-        "MUSIC/Track02.ogg",
-    ]
-    all_ok = True
-    for label, subdir in (("Carmageddon", "data/carmageddon"), ("Splat Pack", "data/splatpack")):
-        gdir = os.path.join(dest_root, subdir)
-        if not os.path.isdir(gdir):
-            print(f"[MISSING] {label}: {gdir} does not exist")
-            all_ok = False
+def parse_cue(path):
+    """Return the data image and per-file CD-DA byte ranges, excluding pregaps."""
+    tracks = {}
+    image = current = pending = None
+    num = 0
+
+    def finish(end=None):
+        if pending:
+            slot, start = pending
+            size = current.stat().st_size // SECTOR
+            stop = size if end is None else end
+            if start + 10 * 75 <= stop <= size:
+                tracks[slot] = (current, start * SECTOR, (stop - start) * SECTOR)
+
+    with path.open(encoding="utf-8-sig", errors="surrogateescape") as cue:
+        for line in cue:
+            fields = line.strip().split(None, 1)
+            if len(fields) != 2:
+                continue
+            key, rest = fields[0].upper(), fields[1]
+            if key == "FILE":
+                finish()
+                pending = current = None
+                num = 0
+                match = re.fullmatch(r'(?:"([^"]+)"|(.+?))\s+BINARY', rest, re.I)
+                if match:
+                    name = match[1] or match[2]
+                    if not any(c in name for c in "/\\:"):
+                        candidate = find_ci(path.parent, name)
+                        if candidate and os.path.isfile(candidate):
+                            current = Path(candidate)
+                    if image is None:
+                        if not current:
+                            break
+                        image = current
+            elif key == "TRACK":
+                match = re.fullmatch(r"(\d{1,2})\s+AUDIO", rest, re.I)
+                num = int(match[1]) if match else 0
+            elif key == "INDEX" and current:
+                match = re.fullmatch(r"0?([01])\s+(\d{1,3}):(\d{1,2}):(\d{1,2})", rest)
+                if not match:
+                    continue
+                index, minute, second, frame = map(int, match.groups())
+                if second >= 60 or frame >= 75:
+                    continue
+                sector = (minute * 60 + second) * 75 + frame
+                finish(sector)
+                pending = (num, sector) if index == 1 and 2 <= num <= 8 else None
+    finish()
+    return image, tracks
+
+
+def disc_image(path):
+    if path.suffix.lower() == ".cue":
+        image, tracks = parse_cue(path)
+        if not image:
+            raise RuntimeError("Select the data BIN directly or put it beside the CUE.")
+        return image, tracks
+    if path.suffix.lower() == ".bin":
+        # Multi-file sets often use "Disc (Track 01).bin" and "Disc.cue".
+        cues = (p for p in path.parent.iterdir() if p.suffix.lower() == ".cue" and p.is_file())
+        for cue in sorted(cues, key=lambda p: p.stem.lower() != path.stem.lower()):
+            try:
+                image, tracks = parse_cue(cue)
+                if image and image.samefile(path):
+                    return path, tracks
+            except OSError:
+                continue
+    return path, {}
+
+
+def extract_audio(tracks, music):
+    """Stage music alongside the extracted data in the temporary disc directory."""
+    music.mkdir(exist_ok=True)
+    for num, (image, offset, length) in tracks.items():
+        wav = music / f"Track{num:02d}.wav"
+        ogg = wav.with_suffix(".ogg")
+        print(f"Extracting CD audio track {num:02d}...", flush=True)
+        with image.open("rb") as src, wave.open(str(wav), "wb") as out:
+            out.setparams((2, 2, 44100, length // 4, "NONE", "not compressed"))
+            src.seek(offset)
+            while length:
+                chunk = src.read(min(length, 256 * 1024))
+                if not chunk:
+                    raise RuntimeError(f"Unexpected end of {image} in track {num:02d}")
+                out.writeframesraw(chunk)
+                length -= len(chunk)
+        for encoder, args in (
+            ("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-i", wav, "-c:a", "libvorbis", "-q:a", "6", ogg]),
+            ("oggenc", ["-Q", "-q", "6", "-o", ogg, wav]),
+        ):
+            exe = shutil.which(encoder)
+            if not exe:
+                continue
+            try:
+                subprocess.run([exe, *args], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if music_track(music, num) == ogg:
+                    wav.unlink()
+                    break
+            except (OSError, subprocess.CalledProcessError):
+                pass
+            if ogg.exists():
+                ogg.unlink()
+
+
+def locate_games(root):
+    games = {}
+    for base in (root, find_ci(root, "app")):
+        if not base:
             continue
-        missing = []
-        for rel in required_files:
-            p = os.path.join(gdir, rel)
-            if not os.path.isfile(p) or os.path.getsize(p) == 0:
-                missing.append(rel)
-        save_dir = os.path.join(gdir, "DATA", "SAVEGAME")
-        if not os.path.isdir(save_dir):
-            missing.append("DATA/SAVEGAME/")
-        smk_dir = os.path.join(gdir, "DATA", "CUTSCENE")
-        smks = [f for f in os.listdir(smk_dir) if f.upper().endswith(".SMK")] if os.path.isdir(smk_dir) else []
-        music_dir = os.path.join(gdir, "MUSIC")
-        tracks = [
-            f for f in os.listdir(music_dir)
-            if f.lower().endswith(".ogg") and os.path.getsize(os.path.join(music_dir, f)) >= MIN_REAL_TRACK_BYTES
-        ] if os.path.isdir(music_dir) else []
+        for folder in [find_ci(base, name) for name in WRAPPERS] + [base]:
+            data = find_ci(folder, "DATA")
+            if not find_ci(data, "GENERAL.TXT") or not find_ci(data, "RACES.TXT"):
+                continue
+            races = find_ci(data, "RACES")
+            if not races or not os.path.isdir(races):
+                continue
+            # Same track probe as Harness_DetectGameMode, even in a renamed DOS install.
+            splat = (find_ci(races, "CASTLE.TXT") or find_ci(races, "CASTLE2.TXT")
+                     or find_ci(folder, "SPLAT.GOG") or os.path.basename(folder).upper() in WRAPPERS[1:])
+            if find_ci(races, "CITYB3.TXT") and not find_ci(races, "CASTLE.TXT"):
+                splat = False
+            games.setdefault("splatpack" if splat else "carmageddon", folder)
+        if games:
+            break
+    return games
 
+
+def text_method(data):
+    # Match the engine's first-line probe in utility.c (EncodeLine).
+    with (data / "GENERAL.TXT").open("rb") as f:
+        line = f.readline(256).rstrip(b"\r\n")
+    return 1 if line.startswith(b"@") and decode_line(line[1:], 1).startswith(b"0.01\t\t") else 2
+
+
+def decode_data_line(line, method):
+    return decode_line(line[1:], method) if line.startswith(b"@") else line
+
+
+def fix_voodoo(data, method):
+    path = data / "RACES" / "VOODOO.TXT"
+    if not path.is_file():
+        return
+    lines = path.read_bytes().splitlines(keepends=True)
+    # Both schemes decode "version 1" identically. Tabs in the rules
+    # become 0x80 or 0x9f when read using the wrong scheme.
+    def score(m):
+        return sum(decode_data_line(line.rstrip(b"\r\n"), m).split(b"//")[0].count(b"\t")
+                   for line in lines if line.startswith(b"@"))
+
+    other = 3 - method
+    if score(other) > score(method):
+        for i, line in enumerate(lines):
+            if line.startswith(b"@"):
+                body = line.rstrip(b"\r\n")
+                lines[i] = b"@" + encode_line(decode_data_line(body, other), method) + line[len(body):]
+        path.write_bytes(b"".join(lines))
+        print("Matched VOODOO.TXT encoding to GENERAL.TXT.")
+
+
+def pedestrian_type(path, method):
+    if path.is_file():
+        with path.open("rb") as f:
+            for raw in f:
+                line = decode_data_line(raw.rstrip(b"\r\n"), method).strip().upper()
+                if b"ZOMB" in line or b"ROBOT" in line or re.match(rb"RO[1-8]\.PIX", line):
+                    return "censored"
+                if line.startswith(b"NIK.PIX"):
+                    return "normal"
+    return "unknown"
+
+
+def select_pedestrians(data, method):
+    active, alternate = data / "PEDESTRN.TXT", data / "BORING.TXT"
+    kind = pedestrian_type(active, method)
+    nik = (data / "PIXELMAP" / "NIK.PIX").is_file()
+    if (kind == "censored" or not active.is_file()) and nik and pedestrian_type(alternate, method) == "normal":
+        shutil.copyfile(alternate, active)
+        print("Selected human pedestrian definitions from BORING.TXT.")
+        kind = "normal"
+    sound = all((data / "SOUND" / name).is_file() for name in ("SOUND.TXT", "SCREAM1.WAV"))
+    if kind != "normal" or not nik or not sound:
+        reason = "Robot/zombie definitions detected" if kind == "censored" else "Human pedestrian assets unconfirmed"
+        print(f"{reason}. For missing humans or sounds, import a blood-patched installation or GOG Max Pack.")
+
+
+def enable_normal_mode(path):
+    """Only change active overrides in [General]. Both default to zero."""
+    if not path.exists():
+        path.write_bytes(b"[General]\nBoringMode = 0\nGoreCheck = 0\n\n[Games]\nc1 = data/carmageddon\nsp = data/splatpack\n")
+        return
+    general = False
+    original = path.read_bytes()
+    lines = original.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(b"["):
+            general = line.lstrip().startswith(b"[General]")
+        elif general:
+            lines[i] = re.sub(rb"^(\s*(?:BoringMode|GoreCheck)\s*[=:]\s*)1", rb"\g<1>0", line)
+    updated = b"".join(lines)
+    if updated != original:
+        path.write_bytes(updated)
+
+
+def import_single_game(game, src_dir, dst_dir, apply_wasd, disc_root):
+    label, iso_name = GAMES[game]
+    dst_data = dst_dir / "DATA"
+    src_data = find_ci(src_dir, "DATA")
+    resolved = dst_data.resolve()
+    if Path(src_data).resolve() in (resolved, *resolved.parents):
+        raise RuntimeError("Choose a source separate from the destination DATA folder.")
+    iso_path = find_ci(src_dir, iso_name)
+    if iso_path:
+        print(f"[{label}] Extracting cutscenes and defaults from {iso_name}...")
+        extract_iso_data(iso_path, dst_dir)
+    print(f"[{label}] Copying DATA/ files...")
+    count = copy_loose_data(src_data, dst_data)
+    videos = find_ci(src_dir, "CUTSCENE")
+    if not videos and disc_root:
+        videos = find_ci(disc_root, "CUTSCENE") or find_ci(find_ci(disc_root, "DATA"), "CUTSCENE")
+    if videos:
+        count += copy_loose_data(videos, dst_data / "CUTSCENE", videos=True)
+
+    # Accept extracted patch data supplied with this game. Never run patch programs.
+    patch = find_ci(find_ci(src_dir, "BLOODPATCH"), "DATA")
+    if find_ci(patch, "PEDESTRN.TXT"):
+        print(f"[{label}] Applying supplied BLOODPATCH/DATA files.")
+        count += copy_loose_data(patch, dst_data)
+
+    (dst_data / "SAVEGAME").mkdir(exist_ok=True)
+    method = text_method(dst_data)
+    fix_voodoo(dst_data, method)
+    select_pedestrians(dst_data, method)
+    if apply_wasd:
+        apply_wasd_keymap(dst_data)
+    own = copy_music(find_ci(src_dir, "MUSIC"), dst_dir / "MUSIC")
+    print(f"[{label}] Copied {count} files and {own} tracks.")
+    if not own:
+        print("No music imported. For CD music select a CUE with its BIN files.")
+
+
+def installed(root, game):
+    return (root / game / "DATA" / "GENERAL.TXT").is_file()
+
+
+def verify_install(dest_root, games=None):
+    """Verify installed games independently. Original CDs need no Ogg or 3dfx files."""
+    root = Path(dest_root) / "data"
+    if games is None:
+        games = [game for game in GAMES if (root / game / "DATA").is_dir()]
+    if not games:
+        print("No games installed.")
+        return False
+    ok = True
+    for game in games:
+        label = GAMES[game][0]
+        data = root / game / "DATA"
+        required = ("GENERAL.TXT", "RACES.TXT", "KEYMAP_0.TXT", "PEDESTRN.TXT")
+        missing = [name for name in required if not (data / name).is_file() or not (data / name).stat().st_size]
+        missing += [name for name in ("RACES", "SAVEGAME") if not (data / name).is_dir()]
         if missing:
-            print(f"[INCOMPLETE] {label}: missing {', '.join(missing)}")
-            all_ok = False
+            print(f"[INCOMPLETE] {label}: missing {', '.join(missing)}. Select a full installation or CD.")
+            ok = False
         else:
-            print(f"[OK] {label}: {len(smks)} cutscenes, {len(tracks)} music tracks")
-    return all_ok
+            videos = len(list((data / "CUTSCENE").glob("*.SMK")))
+            tracks = sum(music_track(data.parent / "MUSIC", n) is not None for n in range(2, 9))
+            print(f"[OK] {label}: {videos} cutscenes, {tracks} music tracks")
+    return ok
 
 
 def main():
     default_dest = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(
-        description="Import Carmageddon Max Pack game data from a GOG installer (.exe) or installed GOG folder."
+        description="Import Carmageddon or Splat Pack from CD-ROM or GOG Max Pack."
     )
     ap.add_argument(
         "source",
         nargs="?",
-        help="Path to GOG setup_carmageddon_max_pack_*.exe or installed GOG Max Pack folder",
+        help="CD or installed folder, .iso/.bin/.cue/.gog image or GOG .exe",
     )
     ap.add_argument(
         "--dest",
@@ -376,7 +560,7 @@ def main():
     ap.add_argument(
         "--no-fill-splat-music",
         action="store_true",
-        help="Do not fill Splat Pack's silent stub tracks (Track05-08.ogg) from Carmageddon",
+        help="Do not fill Splat Pack's silent stub tracks (Track05-08) from Carmageddon",
     )
     ap.add_argument(
         "--verify",
@@ -389,16 +573,17 @@ def main():
         sys.exit(0 if verify_install(args.dest) else 1)
 
     if not args.source:
-        ap.error("SOURCE is required (path to GOG .exe installer or installed GOG folder), or pass --verify")
+        ap.error("provide a CD or GOG source, or pass --verify")
 
     src_path = os.path.abspath(args.source)
     if not os.path.exists(src_path):
         sys.exit(f"Error: source not found: {src_path}")
 
+    audio = {}
     tmp_dir = None
     try:
         work_dir = src_path
-        if os.path.isfile(src_path):
+        if os.path.isfile(src_path) and src_path.lower().endswith(".exe"):
             inno = find_innoextract()
             if not inno:
                 sys.exit(
@@ -419,39 +604,39 @@ def main():
                 sys.exit(f"Error: innoextract failed (exit {res.returncode}): {msg}")
             work_dir = tmp_dir
 
-        carma_src, splat_src = locate_gog_games(work_dir)
-        if not carma_src and not splat_src:
-            sys.exit(
-                f"Error: could not find CARMA/ or CARSPLAT/ game folders inside {src_path}.\n"
-                "Make sure you selected the GOG Carmageddon Max Pack installer or install directory."
-            )
+        elif os.path.isfile(src_path):
+            image, audio = disc_image(Path(src_path))
+            parent, name = os.path.split(image)
+            if name.upper() in ("GAME.GOG", "SPLAT.GOG") and find_ci(find_ci(parent, "DATA"), "RACES"):
+                work_dir = parent
+            else:
+                tmp_dir = tempfile.mkdtemp(prefix="carma-cd-")
+                print("Reading disc image...")
+                extract_iso_data(image, tmp_dir, standalone=True)
+                work_dir = tmp_dir
 
-        apply_wasd = not args.no_wasd
-        carma_music = find_ci(carma_src, "MUSIC") if carma_src else None
-
-        if carma_src:
-            import_single_game(
-                "Carmageddon",
-                carma_src,
-                "GAME.GOG",
-                os.path.join(args.dest, "data", "carmageddon"),
-                fallback_music_dir=None,
-                apply_wasd=apply_wasd,
-            )
-        if splat_src:
-            import_single_game(
-                "Splat Pack",
-                splat_src,
-                "SPLAT.GOG",
-                os.path.join(args.dest, "data", "splatpack"),
-                fallback_music_dir=None if args.no_fill_splat_music else carma_music,
-                apply_wasd=apply_wasd,
-            )
-
-        print("\nVerifying imported data...")
-        if not verify_install(args.dest):
+        games = locate_games(work_dir)
+        if not games:
+            sys.exit("Select a CD or full installation with DATA/GENERAL.TXT, RACES.TXT and RACES/. GOG images need their installed game folder.")
+        root = Path(args.dest) / "data"
+        if audio and tmp_dir and len(games) == 1:
+            extract_audio(audio, Path(next(iter(games.values()))) / "MUSIC")
+        for game, src in games.items():
+            import_single_game(game, src, root / game, not args.no_wasd,
+                               work_dir if len(games) == 1 and work_dir != src else None)
+        if not args.no_fill_splat_music and installed(root, "splatpack"):
+            filled = copy_music(root / "carmageddon/MUSIC", root / "splatpack/MUSIC", fill=True)
+            if filled:
+                print(f"[Splat Pack] Filled {filled} missing tracks from Carmageddon.")
+        if not verify_install(args.dest, games):
             sys.exit(1)
-        print("Import complete.")
+        enable_normal_mode(Path(args.dest) / "dethrace.ini")
+        print("Import complete. BoringMode and GoreCheck are off.")
+        for game, (label, _) in GAMES.items():
+            if game not in games and not installed(root, game):
+                print(f"Next: select your {label} CD/image to complete the set.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        sys.exit(f"Import failed: {exc}")
     finally:
         if tmp_dir and os.path.isdir(tmp_dir):
             shutil.rmtree(tmp_dir, ignore_errors=True)

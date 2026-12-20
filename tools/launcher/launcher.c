@@ -871,16 +871,24 @@ static int run_picker_cmd(char* const argv[], char* out, size_t out_size) {
 
 /* Returns 1 if a path was picked, 0 if cancelled, -1 if no native picker is available. */
 static int pick_gog_source(int pick_file, char* out, size_t out_size) {
+    char initial[MAX_PATH_LEN] = ".";
+    if (pick_file && gog_is_file(out)) {
+        char previous[MAX_PATH_LEN];
+        snprintf(previous, sizeof(previous), "%s", out);
+        gog_normalize_slashes(previous);
+        gog_parent(previous, initial);
+    }
 #ifdef _WIN32
     if (pick_file) {
         OPENFILENAMEA ofn;
         char buf[MAX_PATH_LEN] = "";
         memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "GOG Installer (*.exe)\0*.exe\0All files (*.*)\0*.*\0";
+        ofn.lpstrFilter = "GOG installer or CD image\0*.exe;*.iso;*.bin;*.cue;*.gog\0All files (*.*)\0*.*\0";
+        ofn.lpstrInitialDir = initial;
         ofn.lpstrFile = buf;
         ofn.nMaxFile = (DWORD)sizeof(buf);
-        ofn.lpstrTitle = "Select GOG Carmageddon Max Pack Installer (.exe)";
+        ofn.lpstrTitle = "Select GOG installer or CD image";
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
         if (GetOpenFileNameA(&ofn)) {
             snprintf(out, out_size, "%s", buf);
@@ -893,7 +901,7 @@ static int pick_gog_source(int pick_file, char* out, size_t out_size) {
         char buf[MAX_PATH] = "";
         CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
         memset(&bi, 0, sizeof(bi));
-        bi.lpszTitle = "Select your installed GOG Carmageddon Max Pack folder";
+        bi.lpszTitle = "Select CD drive or installed game folder";
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
         pidl = SHBrowseForFolderA(&bi);
         if (pidl) {
@@ -910,13 +918,15 @@ static int pick_gog_source(int pick_file, char* out, size_t out_size) {
     char tmp[MAX_PATH_LEN] = "";
     int r;
     if (pick_file) {
+        char start[MAX_PATH_LEN + 16];
+        snprintf(start, sizeof(start), "--filename=%s/", initial);
         char* z_argv[] = {
-            "zenity", "--file-selection", "--title=Select GOG Carmageddon Max Pack Installer (.exe)",
-            "--file-filter=GOG Installer (*.exe) | *.exe *.EXE", "--file-filter=All files | *", NULL
+            "zenity", "--file-selection", start, "--title=Select GOG installer or CD image",
+            "--file-filter=GOG installer or CD image | *.exe *.EXE *.iso *.ISO *.bin *.BIN *.cue *.CUE *.gog *.GOG", "--file-filter=All files | *", NULL
         };
         char* k_argv[] = {
-            "kdialog", "--title", "Select GOG Carmageddon Max Pack Installer (.exe)",
-            "--getopenfilename", ".", "*.exe *.EXE|GOG Installer", NULL
+            "kdialog", "--title", "Select GOG installer or CD image",
+            "--getopenfilename", initial, "*.exe *.EXE *.iso *.ISO *.bin *.BIN *.cue *.CUE *.gog *.GOG|GOG installer or CD image", NULL
         };
         r = run_picker_cmd(z_argv, tmp, sizeof(tmp));
         if (r == -1) {
@@ -925,10 +935,10 @@ static int pick_gog_source(int pick_file, char* out, size_t out_size) {
     } else {
         char* z_argv[] = {
             "zenity", "--file-selection", "--directory",
-            "--title=Select installed GOG Carmageddon Max Pack folder", NULL
+            "--title=Select CD mount or installed game folder", NULL
         };
         char* k_argv[] = {
-            "kdialog", "--title", "Select installed GOG Carmageddon Max Pack folder",
+            "kdialog", "--title", "Select CD mount or installed game folder",
             "--getexistingdirectory", ".", NULL
         };
         r = run_picker_cmd(z_argv, tmp, sizeof(tmp));
@@ -1347,12 +1357,14 @@ int main(int argc, char** argv) {
         if (imp_done && gog.thread) {
             SDL_WaitThread(gog.thread, NULL);
             gog.thread = NULL;
+            ini_load(); /* Import can change General settings on disk. */
             check_data_ok(data_ok);
             if (!data_ok[g_game] && data_ok[1 - g_game]) {
                 g_game = 1 - g_game;
             }
             refresh();
-            status(!imp_ok, "%s", imp_result);
+            /* The popup wraps the full result. Keep the one-line footer short. */
+            status(!imp_ok, "%s", imp_ok ? "Game data imported." : "Import failed. See the import dialog for details.");
         }
 
         nk_input_begin(ctx);
@@ -1395,7 +1407,7 @@ int main(int argc, char** argv) {
             float used;
             static const float hdr_ratio[] = { 0.72f, 0.28f };
             static const float top_ratio[] = { 0.25f, 0.25f, 0.5f };
-            static const float col_ratio[] = { 0.40f, 0.60f };
+            static const float col_ratio[] = { 0.44f, 0.56f };
 
             /* Header */
             nk_layout_row(ctx, NK_DYNAMIC, 42, 2, hdr_ratio);
@@ -1404,7 +1416,7 @@ int main(int argc, char** argv) {
             nk_style_pop_font(ctx);
             {
                 struct nk_style_button bstyle = ctx->style.button;
-                const char* imp_label = (!data_ok[0] || !data_ok[1]) ? "Import GOG data..." : "Re-import GOG data...";
+                const char* imp_label = (!data_ok[0] || !data_ok[1]) ? "Import game data..." : "Re-import data...";
                 if (!data_ok[0] || !data_ok[1]) {
                     bstyle.normal = nk_style_item_color(nk_rgba(170, 28, 22, 255));
                     bstyle.hover = nk_style_item_color(nk_rgba(205, 40, 32, 255));
@@ -1419,7 +1431,7 @@ int main(int argc, char** argv) {
             }
             nk_layout_row_dynamic(ctx, 18, 1);
             if (!data_ok[0] && !data_ok[1]) {
-                small_label(ctx, "Game data not installed yet  -  click \"Import GOG data...\" or drag & drop your GOG Max Pack folder / .exe here",
+                small_label(ctx, "Drag in a CD folder, disc image, GOG Max Pack folder or GOG installer to get started.",
                     COL_RED);
             } else {
                 small_label(ctx, "Max Pack  -  native launcher (dethrace)", COL_GREY);
@@ -1442,7 +1454,7 @@ int main(int argc, char** argv) {
                 snprintf(label, sizeof(label), "PLAY %s", g_game == 0 ? "CARMAGEDDON" : "SPLAT PACK");
                 if (play_button(ctx, label)) {
                     if (!data_ok[g_game]) {
-                        status(1, "Game data folder %s is missing. Import it from your GOG Max Pack copy.", GAMES[g_game].data_dir);
+                        status(1, "Game data folder %s is missing. Import it from CD or GOG Max Pack.", GAMES[g_game].data_dir);
                         gog.open = 1;
                     } else if (launch_game(g_game, SDL_GetWindowDisplayIndex(win))) {
                         running = 0;
@@ -1503,7 +1515,10 @@ int main(int argc, char** argv) {
                     nk_layout_row(ctx, NK_DYNAMIC, 22, 2, rl);
                     nk_label(ctx, "Frame-rate limit", NK_TEXT_LEFT);
                     small_label(ctx, "Monitor = your screen's refresh rate", COL_GREY);
-                    nk_layout_row_dynamic(ctx, 28, FPS_COUNT);
+                    {
+                        static const float fps_ratio[] = { 0.14f, 0.14f, 0.15f, 0.15f, 0.15f, 0.27f };
+                        nk_layout_row(ctx, NK_DYNAMIC, 28, FPS_COUNT, fps_ratio);
+                    }
                     for (k = 0; k < FPS_COUNT; k++) {
                         nk_bool sel = settings.fps_index == k;
                         if (nk_selectable_label(ctx, FPS_LABELS[k], NK_TEXT_CENTERED, &sel) && sel && settings.fps_index != k) {
@@ -1705,19 +1720,19 @@ int main(int argc, char** argv) {
             /* GOG Import dialog */
             if (gog.open && confirm == CONFIRM_NONE) {
                 float pw = (float)(ww - 60 < 640 ? ww - 60 : 640);
-                float ph = 370;
+                float ph = (float)(wh - 40 < 495 ? wh - 40 : 495);
                 struct nk_rect r = nk_rect((ww - pw) / 2 - ctx->style.window.padding.x,
                     (wh - ph) / 2 - ctx->style.window.padding.y, pw, ph);
-                if (nk_popup_begin(ctx, NK_POPUP_STATIC, "Import Carmageddon Max Pack (GOG)",
+                if (nk_popup_begin(ctx, NK_POPUP_STATIC, "Import Carmageddon or Splat Pack",
                         NK_WINDOW_BORDER | NK_WINDOW_TITLE | NK_WINDOW_NO_SCROLLBAR, r)) {
                     static const float r_browse[] = { 0.5f, 0.5f };
                     static const float r_btns[] = { 0.65f, 0.35f };
                     nk_size prog_val = (nk_size)(imp_progress * 1000.0f);
 
                     nk_layout_row_dynamic(ctx, 18, 1);
-                    small_label(ctx, "Point to your installed GOG Max Pack folder (e.g. GOG Games/Carmageddon Max Pack)", COL_TEXT);
+                    small_label(ctx, "Choose an original CD-ROM, installed game folder or GOG Max Pack installer (.exe).", COL_TEXT);
                     nk_layout_row_dynamic(ctx, 18, 1);
-                    small_label(ctx, "or the GOG offline .exe installer (no extra tools needed). Drag & drop also works.", COL_GREY);
+                    small_label(ctx, "For CD music, select the .cue with its .bin files. You can also drag & drop.", COL_GREY);
 
                     nk_layout_row_dynamic(ctx, 6, 1);
                     nk_spacing(ctx, 1);
@@ -1726,14 +1741,14 @@ int main(int argc, char** argv) {
                         nk_filter_default);
 
                     nk_layout_row(ctx, NK_DYNAMIC, 28, 2, r_browse);
-                    if (nk_button_label(ctx, "Browse GOG folder...") && !imp_running) {
+                    if (nk_button_label(ctx, "Browse folder or CD...") && !imp_running) {
                         int picked = pick_gog_source(0, gog.source_path, sizeof(gog.source_path));
                         gog.no_picker_hint = (picked == -1);
                         if (picked == 1) {
                             gog.result_msg[0] = '\0';
                         }
                     }
-                    if (nk_button_label(ctx, "Browse GOG .exe installer...") && !imp_running) {
+                    if (nk_button_label(ctx, "Browse image or installer...") && !imp_running) {
                         int picked = pick_gog_source(1, gog.source_path, sizeof(gog.source_path));
                         gog.no_picker_hint = (picked == -1);
                         if (picked == 1) {
@@ -1750,7 +1765,7 @@ int main(int argc, char** argv) {
                     nk_layout_row_dynamic(ctx, 24, 1);
                     nk_checkbox_label(ctx, "Apply WASD keyboard controls (keeps *.numpad-orig backup)", &gog.apply_wasd);
                     nk_layout_row_dynamic(ctx, 24, 1);
-                    nk_checkbox_label(ctx, "Fill Splat Pack's silent music slots (Tracks 5-8) from Carmageddon",
+                    nk_checkbox_label(ctx, "Fill missing Splat Pack tracks 5-8 from Carmageddon",
                         &gog.fill_splat_music);
 
                     nk_layout_row_dynamic(ctx, 8, 1);
@@ -1761,13 +1776,19 @@ int main(int argc, char** argv) {
                         nk_layout_row_dynamic(ctx, 20, 1);
                         nk_progress(ctx, &prog_val, 1000, NK_FIXED);
                     } else if (imp_result[0]) {
-                        nk_layout_row_dynamic(ctx, 36, 1);
+                        char* hint = imp_ok ? strchr(imp_result, '\n') : NULL;
+                        if (hint) *hint++ = 0;
+                        nk_layout_row_dynamic(ctx, hint ? 72 : 96, 1);
                         nk_style_push_font(ctx, &g_font_small->handle);
                         nk_label_colored_wrap(ctx, imp_result, imp_ok ? COL_GREEN : COL_RED);
                         nk_style_pop_font(ctx);
+                        if (hint) {
+                            nk_layout_row_dynamic(ctx, 18, 1);
+                            small_label(ctx, hint, COL_TEXT);
+                        }
                     } else {
                         nk_layout_row_dynamic(ctx, 36, 1);
-                        small_label(ctx, "Only DATA/ (incl. cutscenes from *.GOG) and MUSIC/ are copied. Existing saves are kept.",
+                        small_label(ctx, "Keeps existing saves. Selects human pedestrians when available.",
                             COL_GREY);
                     }
 
@@ -1783,7 +1804,7 @@ int main(int argc, char** argv) {
                                 SDL_LockMutex(gog.lock);
                                 gog.ok = 0;
                                 snprintf(gog.result_msg, sizeof(gog.result_msg),
-                                    "Please enter or browse to your GOG Max Pack folder or .exe installer first.");
+                                    "Choose a CD or GOG source first.");
                                 SDL_UnlockMutex(gog.lock);
                             } else {
                                 SDL_LockMutex(gog.lock);

@@ -911,8 +911,38 @@ index c844dd2..586bcbe 100644
  void PDLockRealBackScreen(int lock);
  
  void PDUnlockRealBackScreen(int lock);
+diff --git a/src/harness/audio/miniaudio.c b/src/harness/audio/miniaudio.c
+index 777eb2a..1c4a9d6 100644
+--- a/src/harness/audio/miniaudio.c
++++ b/src/harness/audio/miniaudio.c
+@@ -66,8 +66,7 @@ tAudioBackend_error_code AudioBackend_Init(void) {
+ }
+ 
+ tAudioBackend_error_code AudioBackend_InitCDA(void) {
+-    // check if music files are present or not
+-    if (access("MUSIC/Track02.ogg", F_OK) == -1) {
++    if (access("MUSIC/Track02.ogg", F_OK) == -1 && access("MUSIC/Track02.wav", F_OK) == -1) {
+         return eAB_error;
+     }
+     return eAB_success;
+@@ -97,10 +96,12 @@ tAudioBackend_error_code AudioBackend_PlayCDA(int track) {
+     char path[256];
+     ma_result result;
+ 
+-    sprintf(path, "MUSIC/Track0%d.ogg", track);
+-
++    sprintf(path, "MUSIC/Track%02d.ogg", track);
+     if (access(path, F_OK) == -1) {
+-        return eAB_error;
++        sprintf(path, "MUSIC/Track%02d.wav", track);
++        if (access(path, F_OK) == -1) {
++            return eAB_error;
++        }
+     }
+ 
+     // ensure we are not still playing a track
 diff --git a/src/harness/harness.c b/src/harness/harness.c
-index 47dda79..f59b16d 100644
+index 47dda79..157198c 100644
 --- a/src/harness/harness.c
 +++ b/src/harness/harness.c
 @@ -13,9 +13,80 @@
@@ -1021,7 +1051,19 @@ index 47dda79..f59b16d 100644
      // Disable gore check emulation
      harness_game_config.gore_check = 0;
      // Disable "Sound Options" menu
-@@ -418,6 +500,24 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
+@@ -319,8 +401,9 @@ int Harness_Init(int* argc, char* argv[]) {
+     }
+ 
+     if (harness_game_config.opengl_3dfx_mode && !harness_game_info.data_dir_has_3dfx_assets) {
+-        printf("Error: data directory does not contain 3dfx assets so opengl mode cannot be used\n");
+-        exit(1);
++        // Original CDs predate the 3dfx patch. Keep the preference for other games.
++        printf("No 3dfx assets for this game, using the software renderer.\n");
++        harness_game_config.opengl_3dfx_mode = 0;
+     }
+ 
+     return 0;
+@@ -418,6 +501,24 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
          } else if (strcasecmp(argv[i], "--window") == 0) {
              harness_game_config.start_full_screen = 0;
              consumed = 1;
@@ -1046,14 +1088,17 @@ index 47dda79..f59b16d 100644
          } else if (strcasecmp(argv[i], "--gore-check") == 0) {
              harness_game_config.gore_check = 1;
              consumed = 1;
-@@ -468,7 +568,13 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+@@ -468,7 +569,16 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
  
      if (strcmp(section, "Games") == 0) {
          safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].name, name);
 -        safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].directory, value);
 +        if (gPortable_dir[0] != '\0' && !Harness_IsAbsolutePath(value)) {
 +            char resolved[1024];
-+            snprintf(resolved, sizeof(resolved), "%s/%s", gPortable_dir, value);
++            if (snprintf(resolved, sizeof(resolved), "%s/%s", gPortable_dir, value) >= (int)sizeof(resolved)) {
++                fprintf(stderr, "Game directory path too long for %s\n", name);
++                return 0;
++            }
 +            safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].directory, resolved);
 +        } else {
 +            safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].directory, value);
@@ -1061,7 +1106,7 @@ index 47dda79..f59b16d 100644
          harness_game_config.game_dirs_count++;
      }
  
-@@ -484,12 +590,24 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+@@ -484,12 +594,24 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
          harness_game_config.demo_timeout = i * 1000;
      } else if (MATCH("General", "Windowed")) {
          harness_game_config.start_full_screen = (value[0] == '0');
@@ -1086,7 +1131,7 @@ index 47dda79..f59b16d 100644
      } else if (MATCH("General", "Hires")) {
          gGraf_spec_index = (value[0] == '1');
      } else if (MATCH("General", "PhysicsPerFrame")) {
-@@ -541,10 +659,19 @@ int Harness_ProcessIniFile(void) {
+@@ -541,10 +663,19 @@ int Harness_ProcessIniFile(void) {
      int i;
      char path[1024];
  

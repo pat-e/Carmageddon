@@ -6,12 +6,18 @@
 /saves/
 /dist/
 
-# GOG offline installer (never commit copyrighted game installers)
+# Keep local disc images, extracted patches and GOG installers out of Git
+*.[Ii][Ss][Oo]
+*.[Bb][Ii][Nn]
+*.[Cc][Uu][Ee]
+*.[Gg][Oo][Gg]
+/[Bb][Ll][Oo][Oo][Dd][Pp][Aa][Tt][Cc][Hh]/
 setup_carmageddon*.exe
 
 # Downloaded Windows SDL2 SDK (large; see README "Rebuilding") and temporary test folders
 /tools/windows/sdl2/
 /tools/.*/
+/tools/__pycache__/
 
 # Compiled binaries and DLLs
 /Carmageddon-Launcher

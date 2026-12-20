@@ -61,8 +61,11 @@ Carmageddon-SplatPack
 dethrace.ini
 README.md
 tools/import_gog.py
+tools/carma_txt.py
+tools/cue_extract.py
 LICENSE
 tools/launcher/vendor/LICENSE-DejaVu
+tools/launcher/vendor/LICENSE-Ogg-Vorbis
 "
 
 for f in $required; do
@@ -93,8 +96,9 @@ install -m 644 "$root/SDL2.dll" "$stage/SDL2.dll"
 install -m 644 "$root/dethrace.ini" "$stage/dethrace.ini"
 install -m 644 "$root/README.md" "$stage/README.md"
 install -m 755 "$root/tools/import_gog.py" "$stage/tools/import_gog.py"
+install -m 755 "$root/tools/carma_txt.py" "$root/tools/cue_extract.py" "$stage/tools/"
 install -m 644 "$root/LICENSE" "$stage/LICENSE"
-install -m 644 "$root/tools/launcher/vendor/LICENSE-DejaVu" "$stage/LICENSE-DejaVu"
+install -m 644 "$root/tools/launcher/vendor/LICENSE-DejaVu" "$root/tools/launcher/vendor/LICENSE-Ogg-Vorbis" "$stage/"
 
 tar_out="$dist/${pkg_name}.tar.gz"
 zip_out="$dist/${pkg_name}.zip"
