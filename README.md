@@ -94,14 +94,15 @@ The easiest way is the **launcher**:
 
 | System | Launcher |
 |---|---|
-| Linux | `./Carmageddon-Launcher`, `carmageddon-launcher` in a terminal, or "Carmageddon" in the app menu |
+| Linux | `./Carmageddon-Launcher` (requires `libsdl2-2.0-0` / `sdl2-compat`) |
 | Windows | `Carmageddon-Launcher.exe` |
 
 ![launcher](tools/launcher/screenshot.png)
 
 The launcher lets you:
 - **import the game data** from a GOG Max Pack folder or `.exe` installer (drag & drop works too).
-- pick **Carmageddon** or **Splat Pack** and press **PLAY**. The launcher closes and the game starts.
+- pick **Carmageddon** or **Splat Pack** and press **PLAY**. The launcher closes and the game starts
+  on the same monitor the launcher was on.
 - change the most useful **settings** with toggles. They are saved straight to `dethrace.ini` and
   apply to both games.
 - manage **saved games**, separately for each game (see below).
@@ -111,11 +112,10 @@ You can also start the games without the launcher:
 | How | Original game | Splat Pack |
 |---|---|---|
 | Linux, in this folder | `./Carmageddon` | `./Carmageddon-SplatPack` |
-| Linux, in any terminal | `carmageddon` | `carmageddon-splatpack` |
-| Linux app menu | right-click "Carmageddon" → Play Carmageddon | → Play Splat Pack |
 | Windows | `dethrace.exe` | `dethrace.exe --game sp` |
 
-The Linux start scripts pass extra options through, e.g. `./Carmageddon --full-screen` or `--window`.
+The Linux start scripts pass extra options through, e.g. `./Carmageddon --full-screen`, `--window`,
+or `--display=1`.
 
 ## Saved games
 
@@ -161,13 +161,15 @@ scaled up. With the software renderer everything is scaled up.
 
 On a screen wider than 4:3 (e.g. 2560×1440), the **3dfx renderer** draws the 3D view across the
 whole width and you see more of the world at the sides; nothing is stretched (the vertical view
-angle stays as in the original). The dashboard, menus and videos are 640×480 pictures and stay
-4:3 in the middle. The rear-view mirror and a reduced in-game view size keep the original shape.
-Turn it off with "Widescreen" in the launcher (`Widescreen = 0`) to get the original 4:3 picture
-with black bars. The software renderer is always 4:3.
+angle stays as in the original). The driver's portrait (pratcam) and its border sit cleanly at
+the upper-left edge of the wide screen at their original proportions, while the rest of the
+dashboard, menus and videos stay 4:3 in the middle. The rear-view mirror and a reduced in-game
+view size keep the original shape. Turn it off with "Widescreen" in the launcher (`Widescreen = 0`)
+to get the original 4:3 picture with black bars. The software renderer is always 4:3.
 
 Fullscreen is borderless (desktop fullscreen), never exclusive. "Start in fullscreen" in the
-launcher picks which one you get at start. Ctrl+Alt+1/2/3 also leave fullscreen.
+launcher picks which one you get at start, and launching from the launcher opens the game on the
+same monitor the launcher is on (multi-monitor setups). Ctrl+Alt+1/2/3 also leave fullscreen.
 
 ## View distance and car detail
 
@@ -261,7 +263,7 @@ Carmageddon/
 ├── data/carmageddon/                    original game: DATA/ (incl. SAVEGAME/), MUSIC/  (created by importer, not in git)
 ├── data/splatpack/                      Splat Pack:    DATA/ (incl. SAVEGAME/), MUSIC/  (created by importer, not in git)
 ├── saves/                               save-game backups made by the launcher          (not in git)
-├── source/                              dethrace source code
+├── source/                              dethrace source code (fetched by build-all.sh,   not in git)
 └── tools/                               build script, launcher source, helper scripts
 ```
 
@@ -292,7 +294,7 @@ Carmageddon/
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` can be switched from the
   numpad layout to the WASD layout above (done automatically during import unless disabled;
   the originals are kept as `*.numpad-orig`).
-- **dethrace code (10 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (13 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -319,11 +321,23 @@ Carmageddon/
      - Keyboard: an undefined bit shift for the highest key codes.
   9. Widescreen: `Widescreen` setting / `--widescreen=0|1` (default on, 3dfx renderer). The
      main 3D view (and its shadow pass) is drawn across the full window width with a camera
-     aspect widened to match; HUD and menus stay 4:3. Touches BRender's OpenGL driver
+     aspect widened to match; the left-hand driver portrait (pratcam) and its border align
+     to the upper-left edge of the wide screen at their original proportions, while the rest
+     of the HUD and menus stay 4:3. Touches BRender's OpenGL driver
      (`lib/BRender-v1.3.2/drivers/glrend`, a git submodule, see below).
   10. Precise frame limiter: frames are scheduled on SDL's high-resolution counter. The
      original slept whole milliseconds and skipped short sleeps, so 120/144/240 were uneven or
      not limited at all. Measured on the build machine: 144.0 fps, slowest frame 7.2 ms.
+  11. Multi-monitor display targeting: `--display=N` opens the game (fullscreen or windowed)
+     on the requested SDL display. The launcher passes its own display index so the game
+     follows the launcher on multi-monitor setups.
+  12. High frame-rate pedestrian animation fix: snaps stale pedestrian animation timers
+     instead of fast-forwarding through a backlog at high refresh rates (e.g. 144 Hz /
+     "Monitor"), and guards the stuck-pedestrian check against 0 ms frames so fleeing
+     pedestrians don't loop their startled animation.
+  13. Responsive cutscene skipping: drains keys held from the previous menu before playback
+     and polls keyboard input continuously during Smacker cutscenes so tapping Enter or Space
+     skips them immediately (instead of waiting for the 500 ms keyboard mouldiness timer).
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -416,7 +430,7 @@ tools/make-release.sh --no-build   # packages already-built binaries into dist/
 
 ### Updating dethrace
 
-`source/` is a git checkout of dethrace v0.11.0 with the ten local changes applied
+`source/` is a git checkout of dethrace v0.11.0 with the thirteen local changes applied
 (`git diff` shows them; they are also committed on the `local-patches` branch). The widescreen
 change also touches the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
 To move to a newer dethrace, check it out and run
@@ -435,7 +449,7 @@ To move to a newer dethrace, check it out and run
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The ten dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The thirteen dethrace code changes |
 | `tools/brender-local-changes.patch` | The widescreen change in BRender's OpenGL driver |
 
 ## Legal
@@ -447,7 +461,7 @@ To move to a newer dethrace, check it out and run
 - This project is an unofficial fan/community setup and is not affiliated with or endorsed by
   Stainless Games, Interplay, THQ Nordic, or GOG.
 - **dethrace** (`source/`) is licensed under the **GNU General Public License v3.0** (see
-  `source/LICENSE`). The launcher window and executable icons are derived from
+  `LICENSE` / `source/LICENSE`). The launcher window and executable icons are derived from
   dethrace’s `packaging/icon_source.png` under the same license.
 - The **launcher** uses SDL2 (zlib license), Nuklear (public domain / MIT), and the DejaVu
   fonts (free license, see `tools/launcher/vendor/LICENSE-DejaVu`).

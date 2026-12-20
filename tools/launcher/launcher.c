@@ -718,7 +718,7 @@ static void ini_set_int(const char* section, const char* key, int value) {
 /* Starting the game                                                          */
 /* ------------------------------------------------------------------------- */
 
-static int launch_game(int game) {
+static int launch_game(int game, int display) {
     char engine[MAX_PATH_LEN];
     path_join(engine, sizeof(engine), g_root, ENGINE_NAME);
     if (!file_exists(engine)) {
@@ -742,7 +742,11 @@ static int launch_game(int game) {
                 *p = '\\';
             }
         }
-        snprintf(cmd, sizeof(cmd), "\"%s\" --game %s", engine, GAMES[game].id);
+        if (display >= 0) {
+            snprintf(cmd, sizeof(cmd), "\"%s\" --game %s --display=%d", engine, GAMES[game].id, display);
+        } else {
+            snprintf(cmd, sizeof(cmd), "\"%s\" --game %s", engine, GAMES[game].id);
+        }
         memset(&si, 0, sizeof(si));
         si.cb = sizeof(si);
         memset(&pi, 0, sizeof(pi));
@@ -768,7 +772,13 @@ static int launch_game(int game) {
             if (chdir(g_root) != 0) {
                 _exit(127);
             }
-            execl(engine, engine, "--game", GAMES[game].id, (char*)NULL);
+            if (display >= 0) {
+                char display_arg[32];
+                snprintf(display_arg, sizeof(display_arg), "--display=%d", display);
+                execl(engine, engine, "--game", GAMES[game].id, display_arg, (char*)NULL);
+            } else {
+                execl(engine, engine, "--game", GAMES[game].id, (char*)NULL);
+            }
             _exit(127);
         }
         return 1;
@@ -1434,7 +1444,7 @@ int main(int argc, char** argv) {
                     if (!data_ok[g_game]) {
                         status(1, "Game data folder %s is missing. Import it from your GOG Max Pack copy.", GAMES[g_game].data_dir);
                         gog.open = 1;
-                    } else if (launch_game(g_game)) {
+                    } else if (launch_game(g_game, SDL_GetWindowDisplayIndex(win))) {
                         running = 0;
                     }
                 }

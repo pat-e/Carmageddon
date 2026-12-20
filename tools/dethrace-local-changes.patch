@@ -1,3 +1,10 @@
+diff --git a/lib/BRender-v1.3.2 b/lib/BRender-v1.3.2
+index d874c6f..95e8031 160000
+--- a/lib/BRender-v1.3.2
++++ b/lib/BRender-v1.3.2
+@@ -1 +1 @@
+-Subproject commit d874c6f7946ba7aaf492928b212e022c4cece1a4
++Subproject commit 95e8031df9ecdfb4c211664c40b070d2a544b8a1
 diff --git a/src/DETHRACE/common/car.c b/src/DETHRACE/common/car.c
 index 289f2e1..71d8456 100644
 --- a/src/DETHRACE/common/car.c
@@ -35,6 +42,39 @@ index 289f2e1..71d8456 100644
  #ifdef DETHRACE_FIX_BUGS
  // This avoids out-of-bounds access when having lots of cars
  #define CAR_IS_IT_OR_FOX(CAR) (gIt_or_fox >= 0 && gNet_players[gIt_or_fox].car == (CAR))
+diff --git a/src/DETHRACE/common/cutscene.c b/src/DETHRACE/common/cutscene.c
+index 811eccb..ba454dd 100644
+--- a/src/DETHRACE/common/cutscene.c
++++ b/src/DETHRACE/common/cutscene.c
+@@ -99,6 +99,18 @@ void PlaySmackerFile(char* pSmack_name) {
+         }
+         if (smk != NULL) {
+             dr_dprintf("Smack file opened OK");
++            // Local patch: drain any key still held from the previous menu (e.g. Enter/Space)
++            // before starting playback, and poll keys every millisecond while waiting so taps
++            // of Enter/Space skip immediately instead of waiting for the 500 ms mouldiness check.
++            do {
++                ResetPollKeys();
++                CyclePollKeys();
++                PollKeys();
++                if (!AnyKeyDown() && !EitherMouseButtonDown()) {
++                    break;
++                }
++                gHarness_platform.Sleep(1);
++            } while (1);
+             for (i = 1; i <= smk->Frames; i++) {
+                 SmackToBuffer(smk, 0, 0, gBack_screen->row_bytes, gBack_screen->height, gBack_screen->pixels, 0);
+ 
+@@ -123,6 +135,9 @@ void PlaySmackerFile(char* pSmack_name) {
+                 PDScreenBufferSwap(0);
+ 
+                 do {
++                    ResetPollKeys();
++                    CyclePollKeys();
++                    PollKeys();
+                     fuck_off = AnyKeyDown() || EitherMouseButtonDown();
+                 } while (!fuck_off && SmackWait(smk));
+                 if (fuck_off) {
 diff --git a/src/DETHRACE/common/graphics.c b/src/DETHRACE/common/graphics.c
 index 769fbfb..0cc91bb 100644
 --- a/src/DETHRACE/common/graphics.c
@@ -235,7 +275,7 @@ index c91097c..ed6b990 100644
      switch (gRadio_bastards__options[6].current_value) {
      case 0:
 diff --git a/src/DETHRACE/common/pedestrn.c b/src/DETHRACE/common/pedestrn.c
-index 07a3140..5eb31a7 100644
+index 07a3140..8998952 100644
 --- a/src/DETHRACE/common/pedestrn.c
 +++ b/src/DETHRACE/common/pedestrn.c
 @@ -8,6 +8,7 @@
@@ -280,7 +320,31 @@ index 07a3140..5eb31a7 100644
  #define FOURCC(A, B, C, D) (((A & 0xff) << 24) | ((B & 0xff) << 16) | ((C & 0xff) << 8) | ((D & 0xff) << 0))
  #define PEDESTRIAN_MAGIC FOURCC('P', 'e', 'd', '!')
  #define ActorToPedestrianData(ACTOR) ((tPedestrian_data*)((ACTOR)->type_data))
-@@ -1256,7 +1284,7 @@ void ChangeActionTo(tPedestrian_data* pPedestrian, int pAction_index, int pRedo_
+@@ -1076,7 +1104,10 @@ void MungePedestrianFrames(tPedestrian_data* pPedestrian) {
+                     }
+                 } else {
+                     pPedestrian->current_frame++;
+-                    if (pPedestrian->last_frame == 0 || the_sequence->frame_rate_type == ePed_frame_variable) {
++                    // Local patch: snap last_frame when more than one frame behind so pedestrians
++                    // don't fast-forward through a backlog at high frame rates (e.g. 144 Hz).
++                    if (pPedestrian->last_frame == 0 || the_sequence->frame_rate_type == ePed_frame_variable
++                        || the_time - pPedestrian->last_frame >= frame_period * 2.0f) {
+                         pPedestrian->last_frame = the_time;
+                     } else {
+                         pPedestrian->last_frame += frame_period;
+@@ -1103,7 +1134,10 @@ void MungePedestrianFrames(tPedestrian_data* pPedestrian) {
+                     pPedestrian->current_frame++;
+                 }
+             }
+-            if (pPedestrian->last_frame == 0 || the_sequence->frame_rate_type == ePed_frame_variable) {
++            // Local patch: snap last_frame when more than one frame behind so initial
++            // animations don't fast-forward at high frame rates.
++            if (pPedestrian->last_frame == 0 || the_sequence->frame_rate_type == ePed_frame_variable
++                || the_time - pPedestrian->last_frame >= frame_period * 2.0f) {
+                 pPedestrian->last_frame = the_time;
+             } else {
+                 pPedestrian->last_frame += frame_period;
+@@ -1256,7 +1290,7 @@ void ChangeActionTo(tPedestrian_data* pPedestrian, int pAction_index, int pRedo_
              MungePedModel(pPedestrian);
          }
          the_action = &pPedestrian->action_list[pAction_index];
@@ -289,7 +353,19 @@ index 07a3140..5eb31a7 100644
              if (pAction_index != pPedestrian->last_sound_action || GetTotalTime() - pPedestrian->last_sound_make >= 4000) {
                  DRS3StopSound(pPedestrian->last_sound);
                  the_sound = the_action->sounds[IRandomBetween(0, the_action->number_of_sounds - 1)];
-@@ -2499,7 +2527,7 @@ void MungePedestrians(tU32 pFrame_period) {
+@@ -2267,7 +2301,10 @@ void DoPedestrian(tPedestrian_data* pPedestrian, int pIndex) {
+         MungePedestrianFrames(pPedestrian);
+         if (pPedestrian->ref_number < 100) {
+             MungePedestrianPath(pPedestrian, gDanger_level, &gDanger_direction);
+-            if (old_pos.v[X] == pPedestrian->pos.v[X]
++            // Local patch: at very high frame rates gFrame_period can be 0 ms; don't mistake
++            // a zero-duration frame for a stuck pedestrian and reset them to standing.
++            if (gFrame_period > 0
++                && old_pos.v[X] == pPedestrian->pos.v[X]
+                 && old_pos.v[Y] == pPedestrian->pos.v[Y]
+                 && old_pos.v[Z] + 0.0f == pPedestrian->pos.v[Z]) {
+                 if (gReally_stupid_ped_bug_enable || (pPedestrian->actor->parent == gDont_render_actor && pPedestrian->done_initial && pPedestrian->sequences[pPedestrian->current_sequence].frame_rate_type == ePed_frame_speed)) {
+@@ -2499,7 +2536,7 @@ void MungePedestrians(tU32 pFrame_period) {
      gVesuvians_this_time = 0;
      gNumber_of_ped_gibs = 32;
      camera_ptr = gCamera->type_data;
@@ -298,7 +374,7 @@ index 07a3140..5eb31a7 100644
      gMax_distance_squared = 121.f;
      if (!gAction_replay_mode) {
          MungePedGibs(pFrame_period);
-@@ -2600,7 +2628,7 @@ void RespawnPedestrians(void) {
+@@ -2600,7 +2637,7 @@ void RespawnPedestrians(void) {
              int ped_respawn_animate;
              x_delta = fabs(the_pedestrian->pos.v[X] - gCamera_to_world.m[3][X]);
              z_delta = fabs(the_pedestrian->pos.v[Z] - gCamera_to_world.m[3][Z]);
@@ -412,6 +488,50 @@ index da1d97f..aab0037 100644
  
      AddDataToSession(pType, &data, sizeof(tPipe_special_data));
  }
+diff --git a/src/DETHRACE/common/pratcam.c b/src/DETHRACE/common/pratcam.c
+index e584f5d..f5c6f69 100644
+--- a/src/DETHRACE/common/pratcam.c
++++ b/src/DETHRACE/common/pratcam.c
+@@ -8,6 +8,7 @@
+ #include "globvrpb.h"
+ #include "grafdata.h"
+ #include "graphics.h"
++#include "harness/config.h"
+ #include "harness/trace.h"
+ #include "input.h"
+ #include "loading.h"
+@@ -533,7 +534,15 @@ void DoPratcam(tU32 pThe_time) {
+     LetFlicFuckWithPalettes();
+ 
+ #ifdef DETHRACE_3DFX_PATCH
++    int align_left = gDevious_2d && !right_hand && harness_game_config.opengl_3dfx_mode
++        && harness_widescreen_factor > 1.0f && gRender_screen->width == gBack_screen->width;
++
+     PDUnlockRealBackScreen(1);
++    if (align_left) {
++        // Finish the centred HUD before moving the viewport for the face and its frame.
++        BrPixelmapFlush(gBack_screen);
++        PDSetLeftAlignedViewport(1);
++    }
+     if (gDevious_2d) {
+         gPrat_model->vertices[1].p.v[0] = gProgram_state.current_car.prat_left + offset;
+         gPrat_model->vertices[0].p.v[0] = gProgram_state.current_car.prat_left + offset;
+@@ -616,6 +625,15 @@ void DoPratcam(tU32 pThe_time) {
+             the_image->width,
+             the_image->height);
+     }
++#ifdef DETHRACE_3DFX_PATCH
++    if (align_left) {
++        // The frame uses deferred pixel writes. Submit them before restoring the HUD.
++        PDUnlockRealBackScreen(1);
++        BrPixelmapFlush(gBack_screen);
++        PDSetLeftAlignedViewport(0);
++        PDLockRealBackScreen(1);
++    }
++#endif
+ }
+ 
+ // IDA: void __usercall TestPratCam(int pIndex@<EAX>)
 diff --git a/src/DETHRACE/common/skidmark.c b/src/DETHRACE/common/skidmark.c
 index 4072b4b..900e681 100644
 --- a/src/DETHRACE/common/skidmark.c
@@ -657,10 +777,39 @@ index 7af41ae..6e70120 100644
  
  #define PHYSICS_STEP_TIME 40
 diff --git a/src/DETHRACE/pc-all/allsys.c b/src/DETHRACE/pc-all/allsys.c
-index 9085479..fe8d739 100644
+index 9085479..13e39d0 100644
 --- a/src/DETHRACE/pc-all/allsys.c
 +++ b/src/DETHRACE/pc-all/allsys.c
-@@ -764,7 +764,9 @@ void PDAllocateActionReplayBuffer(char** pBuffer, tU32* pBuffer_size) {
+@@ -74,6 +74,19 @@ int gForce_voodoo_rush_mode;
+ int gForce_voodoo_mode;
+ 
+ br_device_gl_callback_procs gl_callbacks;
++
++static int left_aligned_viewport;
++
++void PDSetLeftAlignedViewport(int enabled) {
++    left_aligned_viewport = enabled;
++}
++
++static void GetGLViewport(int* x, int* y, float* scale_x, float* scale_y) {
++    gHarness_platform.GetViewport(x, y, scale_x, scale_y);
++    if (left_aligned_viewport) {
++        *x = 0;
++    }
++}
+ br_device_virtualfb_callback_procs virtualfb_callbacks;
+ 
+ // from win95sys.c
+@@ -407,7 +420,7 @@ void PDAllocateScreenAndBack(void) {
+         if (gGraf_spec_index != 0 && !gNo_voodoo) {
+             gl_callbacks.get_proc_address = gHarness_platform.GL_GetProcAddress;
+             gl_callbacks.swap_buffers = gHarness_platform.Swap;
+-            gl_callbacks.get_viewport = gHarness_platform.GetViewport;
++            gl_callbacks.get_viewport = GetGLViewport;
+             gHarness_platform.CreateWindow_("Carmageddon", gGraf_specs[gGraf_spec_index].phys_width, gGraf_specs[gGraf_spec_index].phys_height, eWindow_type_opengl);
+ 
+             BrDevBeginVar(&gScreen, "glrend",
+@@ -764,7 +777,9 @@ void PDAllocateActionReplayBuffer(char** pBuffer, tU32* pBuffer_size) {
      tU32 required;
  
      // TODO: tidy up
@@ -671,8 +820,21 @@ index 9085479..fe8d739 100644
      if (gReplay_override) {
          *pBuffer = 0;
          *pBuffer_size = 0;
+diff --git a/src/DETHRACE/pd/sys.h b/src/DETHRACE/pd/sys.h
+index c844dd2..586bcbe 100644
+--- a/src/DETHRACE/pd/sys.h
++++ b/src/DETHRACE/pd/sys.h
+@@ -83,6 +83,8 @@ int PDInitScreenVars(int pArgc, char** pArgv);
+ 
+ void PDInitScreen(void);
+ 
++void PDSetLeftAlignedViewport(int enabled);
++
+ void PDLockRealBackScreen(int lock);
+ 
+ void PDUnlockRealBackScreen(int lock);
 diff --git a/src/harness/harness.c b/src/harness/harness.c
-index 47dda79..35d911c 100644
+index 47dda79..aecd6f1 100644
 --- a/src/harness/harness.c
 +++ b/src/harness/harness.c
 @@ -13,6 +13,76 @@
@@ -760,10 +922,12 @@ index 47dda79..35d911c 100644
  
  // Platform hooks
  tHarness_platform gHarness_platform;
-@@ -282,6 +353,14 @@ int Harness_Init(int* argc, char* argv[]) {
+@@ -282,6 +353,16 @@ int Harness_Init(int* argc, char* argv[]) {
      harness_game_config.volume_multiplier = 1.0f;
      // start window in windowed mode
      harness_game_config.start_full_screen = 1;
++    // local patch: SDL display index to open the window on (-1 = default / primary)
++    harness_game_config.display = -1;
 +    // local patch: open the window at 2x (1280x960), shrunk if it does not fit the screen
 +    harness_game_config.window_scale = 2.0f;
 +    // local patch: main menu replays the intro after 2 minutes idle (original: 30 seconds)
@@ -775,10 +939,13 @@ index 47dda79..35d911c 100644
      // Disable gore check emulation
      harness_game_config.gore_check = 0;
      // Disable "Sound Options" menu
-@@ -418,6 +497,21 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
+@@ -418,6 +499,24 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
          } else if (strcasecmp(argv[i], "--window") == 0) {
              harness_game_config.start_full_screen = 0;
              consumed = 1;
++        } else if (strstr(argv[i], "--display=") == argv[i]) {
++            harness_game_config.display = atoi(argv[i] + strlen("--display="));
++            consumed = 1;
 +        } else if (strstr(argv[i], "--window-scale=") == argv[i]) {
 +            harness_game_config.window_scale = atof(argv[i] + strlen("--window-scale="));
 +            consumed = 1;
@@ -797,7 +964,7 @@ index 47dda79..35d911c 100644
          } else if (strcasecmp(argv[i], "--gore-check") == 0) {
              harness_game_config.gore_check = 1;
              consumed = 1;
-@@ -468,7 +562,13 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+@@ -468,7 +567,13 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
  
      if (strcmp(section, "Games") == 0) {
          safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].name, name);
@@ -812,7 +979,7 @@ index 47dda79..35d911c 100644
          harness_game_config.game_dirs_count++;
      }
  
-@@ -484,6 +584,16 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+@@ -484,6 +589,16 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
          harness_game_config.demo_timeout = i * 1000;
      } else if (MATCH("General", "Windowed")) {
          harness_game_config.start_full_screen = (value[0] == '0');
@@ -829,7 +996,7 @@ index 47dda79..35d911c 100644
      } else if (MATCH("General", "Emulate3DFX")) {
          harness_game_config.opengl_3dfx_mode = (value[0] == '1');
      } else if (MATCH("General", "DefaultGame")) {
-@@ -541,10 +651,19 @@ int Harness_ProcessIniFile(void) {
+@@ -541,10 +656,19 @@ int Harness_ProcessIniFile(void) {
      int i;
      char path[1024];
  
@@ -853,13 +1020,14 @@ index 47dda79..35d911c 100644
  
      if (ini_parse(path, Harness_Ini_Callback, NULL) < 0) {
 diff --git a/src/harness/include/harness/config.h b/src/harness/include/harness/config.h
-index 3464244..37a2c16 100644
+index 3464244..fec9c81 100644
 --- a/src/harness/include/harness/config.h
 +++ b/src/harness/include/harness/config.h
-@@ -51,6 +51,11 @@ typedef struct tHarness_game_config {
+@@ -51,6 +51,12 @@ typedef struct tHarness_game_config {
      int enable_diagnostics;
      float volume_multiplier;
      int start_full_screen;
++    int display; // local patch: SDL display index to open the window on (-1 = default)
 +    float window_scale; // local patch: initial window size = 640x480 * window_scale
 +    int menu_idle_timeout; // local patch: ms of main-menu inactivity before the intro replays (0 = never)
 +    float ped_distance; // local patch: pedestrian activation/draw distance; <0 = follow view distance, 0 = original (11)
@@ -868,7 +1036,7 @@ index 3464244..37a2c16 100644
      int gore_check;
      int sound_options;
  
-@@ -72,4 +77,8 @@ typedef struct tHarness_game_config {
+@@ -72,4 +78,8 @@ typedef struct tHarness_game_config {
  extern tHarness_game_info harness_game_info;
  extern tHarness_game_config harness_game_config;
  
@@ -878,7 +1046,7 @@ index 3464244..37a2c16 100644
 +
  #endif
 diff --git a/src/harness/platforms/sdl2.c b/src/harness/platforms/sdl2.c
-index c8fe416..03440da 100644
+index c8fe416..c1edd02 100644
 --- a/src/harness/platforms/sdl2.c
 +++ b/src/harness/platforms/sdl2.c
 @@ -19,7 +19,6 @@ static SDL_GLContext* gl_context;
@@ -1033,13 +1201,29 @@ index c8fe416..03440da 100644
  }
  
  static int SDL2_Harness_ShowErrorMessage(char* title, char* message) {
-@@ -261,18 +328,44 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -243,6 +310,7 @@ static int SDL2_Harness_ShowErrorMessage(char* title, char* message) {
+ 
+ static void SDL2_Harness_CreateWindow(const char* title, int width, int height, tHarness_window_type window_type) {
+     int window_width, window_height;
++    int display, num_displays, window_pos;
+     Uint32 extra_window_flags;
+ 
+     render_width = width;
+@@ -261,18 +329,52 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
          LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
      }
  
++    // Local patch: open on the requested display (--display=N, e.g. from the launcher)
++    display = harness_game_config.display;
++    num_displays = SDL2_GetNumVideoDisplays();
++    if (display < 0 || display >= num_displays) {
++        display = 0;
++    }
++    window_pos = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
++
 +    // Local patch: scale the window (WindowScale in dethrace.ini, default 2 = 1280x960)
 +    if (window_width == 640 && window_height == 480) {
-+        scaled_window_size(0, harness_game_config.window_scale, &window_width, &window_height);
++        scaled_window_size(display, harness_game_config.window_scale, &window_width, &window_height);
 +    }
 +
      extra_window_flags = SDL_WINDOW_RESIZABLE;
@@ -1060,8 +1244,10 @@ index c8fe416..03440da 100644
 +            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, msaa);
 +        }
          window = SDL2_CreateWindow(title,
-             SDL_WINDOWPOS_CENTERED,
-             SDL_WINDOWPOS_CENTERED,
+-            SDL_WINDOWPOS_CENTERED,
+-            SDL_WINDOWPOS_CENTERED,
++            window_pos,
++            window_pos,
              window_width, window_height,
              extra_window_flags | SDL_WINDOW_OPENGL);
 +        while (window == NULL && msaa > 1) {
@@ -1070,15 +1256,15 @@ index c8fe416..03440da 100644
 +            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, msaa > 1);
 +            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, msaa > 1 ? msaa : 0);
 +            window = SDL2_CreateWindow(title,
-+                SDL_WINDOWPOS_CENTERED,
-+                SDL_WINDOWPOS_CENTERED,
++                window_pos,
++                window_pos,
 +                window_width, window_height,
 +                extra_window_flags | SDL_WINDOW_OPENGL);
 +        }
  
          if (window == NULL) {
              LOG_PANIC2("Failed to create window: %s", SDL2_GetError());
-@@ -293,6 +386,12 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -293,12 +395,18 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
          if (gl_context == NULL) {
              LOG_PANIC2("Failed to create OpenGL context: %s", SDL2_GetError());
          }
@@ -1091,7 +1277,15 @@ index c8fe416..03440da 100644
          SDL2_GL_SetSwapInterval(1);
  
      } else {
-@@ -325,10 +424,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+         window = SDL2_CreateWindow(title,
+-            SDL_WINDOWPOS_CENTERED,
+-            SDL_WINDOWPOS_CENTERED,
++            window_pos,
++            window_pos,
+             window_width, window_height,
+             extra_window_flags);
+         if (window == NULL) {
+@@ -325,10 +433,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
  
      SDL2_ShowCursor(SDL_DISABLE);
  
@@ -1104,7 +1298,7 @@ index c8fe416..03440da 100644
  
  static void SDL2_Harness_Swap(br_pixelmap* back_buffer) {
 diff --git a/src/harness/platforms/sdl2_syms.h b/src/harness/platforms/sdl2_syms.h
-index 1b05610..20f48cc 100644
+index 1b05610..54a277e 100644
 --- a/src/harness/platforms/sdl2_syms.h
 +++ b/src/harness/platforms/sdl2_syms.h
 @@ -8,6 +8,8 @@
@@ -1116,17 +1310,18 @@ index 1b05610..20f48cc 100644
      X(GetError, const char*, (void))                                                    \
      X(PollEvent, int, (SDL_Event*))                                                     \
      X(ShowSimpleMessageBox, int, (Uint32, const char*, const char*, SDL_Window*))       \
-@@ -18,6 +20,9 @@
+@@ -18,6 +20,10 @@
      X(GetWindowSize, void, (SDL_Window*, int*, int*))                                   \
      X(SetWindowFullscreen, int, (SDL_Window*, Uint32))                                  \
      X(SetWindowSize, void, (SDL_Window*, int, int))                                     \
 +    X(SetWindowPosition, void, (SDL_Window*, int, int))                                 \
 +    X(GetWindowDisplayIndex, int, (SDL_Window*))                                        \
++    X(GetNumVideoDisplays, int, (void))                                                 \
 +    X(GetDisplayUsableBounds, int, (int, SDL_Rect*))                                    \
      X(CreateRenderer, SDL_Renderer*, (SDL_Window*, int, Uint32))                        \
      X(RenderClear, int, (SDL_Renderer*))                                                \
      X(RenderCopy, int, (SDL_Renderer*, SDL_Texture*, const SDL_Rect*, const SDL_Rect*)) \
-@@ -37,6 +42,7 @@
+@@ -37,6 +43,7 @@
      X(GL_CreateContext, SDL_GLContext, (SDL_Window*))                                   \
      X(GL_GetProcAddress, void*, (const char*))                                          \
      X(GL_SetAttribute, int, (SDL_GLattr, int))                                          \
