@@ -454,5 +454,6 @@ To move to a newer dethrace, check it out and run
 - The launcher's built-in GOG installer extractor (`tools/launcher/inno_extract.h`) is original
   code under this repository's license and contains no third-party code. It was written from
   the Inno Setup format as documented by Daniel Scharrer's
-  [innoextract](https://constexpr.org/innoextract/) (zlib license), Igor Pavlov's
+  [innoextract](https://constexpr.org/innoextract/)
+  ([GitHub](https://github.com/dscharrer/innoextract), zlib license), Igor Pavlov's
   public-domain LZMA specification, and RFC 1950/1951 (zlib/DEFLATE).

@@ -15,9 +15,10 @@
  * encrypted (password protected) installers, Inno Setup 6.x data.
  *
  * The on-disk format was implemented from the documentation and source of
- * innoextract by Daniel Scharrer (https://constexpr.org/innoextract/, zlib
- * license) and the public-domain LZMA specification by Igor Pavlov. No code is
- * copied from either; see README.md ("Legal") for credits.
+ * innoextract by Daniel Scharrer (https://constexpr.org/innoextract/,
+ * https://github.com/dscharrer/innoextract, zlib license) and the public-domain
+ * LZMA specification by Igor Pavlov. No code is copied from either; see
+ * README.md ("Legal") for credits.
  *
  * API:
  *   int inno_extract(const InnoExtractOptions* opt, char* err, size_t err_size);
