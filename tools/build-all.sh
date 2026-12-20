@@ -32,6 +32,9 @@ else
     what=${1:-all}
 fi
 
+# The launcher is a single translation unit (launcher.c + header-only gog_import.h,
+# inno_extract.h and vendor/). GOG .exe installer unpacking (Inno Setup, LZMA/LZMA2,
+# zlib) is built in, so it needs only SDL2 - no innoextract, liblzma, zlib or Boost.
 CFLAGS_LAUNCHER="-O2 -Wall -Wno-unused-function -Wno-format-truncation"
 DETHRACE_REPO="https://github.com/dethrace-labs/dethrace.git"
 DETHRACE_TAG="v0.11.0"
@@ -85,9 +88,11 @@ build_windows_msys2() {
     install -m 755 "$src/build-msys2/dethrace.exe" "$root/dethrace.exe"
 
     echo "== Windows (MSYS2 ${MSYSTEM:-MINGW}): launcher"
+    windres -I"$tools/launcher" "$tools/launcher/launcher.rc" -o "$src/build-msys2/launcher-icon.o"
     # shellcheck disable=SC2046
     gcc $CFLAGS_LAUNCHER -static-libgcc \
         -o "$root/Carmageddon-Launcher.exe" "$tools/launcher/launcher.c" \
+        "$src/build-msys2/launcher-icon.o" \
         $(sdl2-config --cflags --libs) -mwindows -lshell32 -lcomdlg32 -lole32 -lm
 
     if [ ! -f "$MINGW_PREFIX/bin/SDL2.dll" ]; then
@@ -110,8 +115,10 @@ build_windows_cross() {
     install -m 755 "$src/build-windows/dethrace.exe" "$root/dethrace.exe"
 
     echo "== Windows (cross-compile): launcher"
+    x86_64-w64-mingw32-windres -I"$tools/launcher" "$tools/launcher/launcher.rc" -o "$src/build-windows/launcher-icon.o"
     x86_64-w64-mingw32-gcc $CFLAGS_LAUNCHER -I"$sdl_win/include/SDL2" \
         -o "$root/Carmageddon-Launcher.exe" "$tools/launcher/launcher.c" \
+        "$src/build-windows/launcher-icon.o" \
         -L"$sdl_win/lib" -lmingw32 -lSDL2main -lSDL2 -mwindows -lshell32 -lcomdlg32 -lole32 -lm
     install -m 644 "$sdl_win/bin/SDL2.dll" "$root/SDL2.dll"
 }

@@ -59,6 +59,7 @@
 #define MAX_BACKUPS 128
 
 #include "gog_import.h"
+#include "icon.h"
 
 /* ------------------------------------------------------------------------- */
 /* Games                                                                      */
@@ -970,7 +971,6 @@ static int gog_ui_worker(void* user) {
 
     opt.source = src_copy;
     opt.dest_root = g_root;
-    opt.app_root = g_root;
     opt.progress_cb = gog_ui_progress_cb;
     opt.progress_user = ui;
 
@@ -1021,7 +1021,6 @@ static int run_cli_import(int argc, char** argv) {
     }
     opt.source = source;
     opt.dest_root = dest;
-    opt.app_root = g_root;
     opt.apply_wasd = apply_wasd;
     opt.fill_splat_music = fill_splat;
     opt.progress_cb = gog_cli_progress_cb;
@@ -1268,6 +1267,13 @@ int main(int argc, char** argv) {
     if (!win) {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return 1;
+    }
+    SDL_Surface *icon_surf = SDL_CreateRGBSurfaceWithFormatFrom(
+        launcher_icon_rgba, LAUNCHER_ICON_SIZE, LAUNCHER_ICON_SIZE, 32,
+        LAUNCHER_ICON_SIZE * 4, SDL_PIXELFORMAT_RGBA32);
+    if (icon_surf) {
+        SDL_SetWindowIcon(win, icon_surf);
+        SDL_FreeSurface(icon_surf);
     }
     SDL_SetWindowMinimumSize(win, 760, 560);
     renderer = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -1701,7 +1707,7 @@ int main(int argc, char** argv) {
                     nk_layout_row_dynamic(ctx, 18, 1);
                     small_label(ctx, "Point to your installed GOG Max Pack folder (e.g. GOG Games/Carmageddon Max Pack)", COL_TEXT);
                     nk_layout_row_dynamic(ctx, 18, 1);
-                    small_label(ctx, "or the GOG offline .exe installer (requires innoextract). Drag & drop also works.", COL_GREY);
+                    small_label(ctx, "or the GOG offline .exe installer (no extra tools needed). Drag & drop also works.", COL_GREY);
 
                     nk_layout_row_dynamic(ctx, 6, 1);
                     nk_spacing(ctx, 1);

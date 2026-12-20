@@ -4,7 +4,8 @@
  * Included by launcher.c. Imports only the game assets dethrace needs
  * (DATA/ and MUSIC/) from either:
  *   - an already-installed GOG Max Pack folder (CARMA/ and CARSPLAT/), or
- *   - the GOG offline Inno Setup .exe installer (unpacked via `innoextract`).
+ *   - the GOG offline Inno Setup .exe installer, unpacked in-process by the
+ *     built-in extractor in inno_extract.h (no external innoextract needed).
  *
  * Extracts cutscenes (*.SMK) and default keymaps directly from GAME.GOG /
  * SPLAT.GOG (ISO9660 inside MODE1/2352), preserves existing DATA/SAVEGAME/,
@@ -28,12 +29,12 @@
 #include <windows.h>
 #define GOG_FSEEK64(f, o) _fseeki64((f), (__int64)(o), SEEK_SET)
 #else
-#include <signal.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #define GOG_FSEEK64(f, o) fseeko((f), (off_t)(o), SEEK_SET)
 #endif
+
+#include "inno_extract.h"
 
 #define GOG_MIN_REAL_TRACK_BYTES 65536
 
@@ -42,7 +43,6 @@ typedef void (*GogProgressFn)(void* user, float progress, const char* stage);
 typedef struct {
     const char* source;        /* path to GOG .exe or installed folder */
     const char* dest_root;     /* package root where data/ will be created */
-    const char* app_root;      /* folder containing the launcher (for local innoextract) */
     int apply_wasd;            /* 1 = rewrite KEYMAP_0.TXT / DKEYMAP0.TXT to WASD */
     int fill_splat_music;      /* 1 = fill Splat Pack's silent Track05-08 from Carmageddon */
     GogProgressFn progress_cb; /* optional progress callback */
@@ -645,7 +645,7 @@ static int gog_apply_wasd_keymap(const char* dst_data_dir, unsigned char* buf, s
 }
 
 /* ------------------------------------------------------------------------- */
-/* Locating CARMA/CARSPLAT & running innoextract for .exe                     */
+/* Locating CARMA/CARSPLAT & unpacking the .exe installer                    */
 /* ------------------------------------------------------------------------- */
 
 static void gog_locate_games(const char* root_dir, char* carma_out, size_t csz, char* splat_out, size_t ssz) {
@@ -690,69 +690,85 @@ static void gog_locate_games(const char* root_dir, char* carma_out, size_t csz, 
     }
 }
 
-static int gog_run_innoextract(const char* app_root, const char* exe_path, char* tmp_out, size_t tmp_size,
-    char* err, size_t err_size) {
-    char local_inno[MAX_PATH_LEN];
-    const char* inno_cmd = "innoextract";
+/* Case-insensitive match of the path component p[0..n) against `word`. */
+static int gog_comp_is(const char* p, size_t n, const char* word) {
+    size_t i;
+    if (strlen(word) != n) {
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        if (toupper((unsigned char)p[i]) != (unsigned char)word[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Only the parts of the installer the import needs: CARMA/ and CARSPLAT/ DATA/,
+ * MUSIC/ and the *.GOG disc images (also when stored under app/). */
+static int gog_inno_want(void* user, const char* rel) {
+    const char* p = rel;
+    const char* slash;
+    (void)user;
+    if (strncmp(p, "app/", 4) == 0) {
+        p += 4;
+    }
+    slash = strchr(p, '/');
+    if (!slash || !(gog_comp_is(p, (size_t)(slash - p), "CARMA") || gog_comp_is(p, (size_t)(slash - p), "CARSPLAT"))) {
+        return 0;
+    }
+    p = slash + 1;
+    slash = strchr(p, '/');
+    if (slash) {
+        size_t n = (size_t)(slash - p);
+        return gog_comp_is(p, n, "DATA") || gog_comp_is(p, n, "MUSIC");
+    }
+    return strlen(p) > 4 && gog_strcasecmp(p + strlen(p) - 4, ".GOG") == 0;
+}
+
+typedef struct {
+    const GogImportOptions* opt;
+    float p_start, p_span;
+    int last_pct;
+} GogInnoProgress;
+
+static void gog_inno_progress(void* user, uint64_t done, uint64_t total) {
+    GogInnoProgress* gp = (GogInnoProgress*)user;
+    float frac = total ? (float)((double)done / (double)total) : 1.0f;
+    int pct = (int)(frac * 100.0f);
+    if (pct == gp->last_pct) {
+        return;
+    }
+    gp->last_pct = pct;
+    gog_report(gp->opt, gp->p_start + gp->p_span * frac, "Unpacking GOG installer (%d%%)...", pct);
+}
+
+/* Unpack the needed files of a GOG .exe installer into a fresh temporary folder. */
+static int gog_unpack_installer(const GogImportOptions* opt, const char* exe_path, float p_start, float p_span,
+    char* tmp_out, size_t tmp_size, char* err, size_t err_size) {
+    InnoExtractOptions io;
+    GogInnoProgress gp;
 #ifdef _WIN32
     char temp_base[MAX_PATH_LEN];
-    char cmd[MAX_PATH_LEN * 3];
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    DWORD exit_code = 1;
-    DWORD n;
-
-    snprintf(local_inno, sizeof(local_inno), "%s/innoextract.exe", app_root ? app_root : ".");
-    if (gog_is_file(local_inno)) {
-        inno_cmd = local_inno;
-    } else {
-        inno_cmd = "innoextract.exe";
-    }
-    n = GetTempPathA((DWORD)sizeof(temp_base), temp_base);
+    DWORD n = GetTempPathA((DWORD)sizeof(temp_base), temp_base);
     if (n == 0 || n >= sizeof(temp_base)) {
         snprintf(temp_base, sizeof(temp_base), ".");
     }
     gog_normalize_slashes(temp_base);
     gog_strip_trailing_slashes(temp_base);
     snprintf(tmp_out, tmp_size, "%s/carma-gog-%lu", temp_base, (unsigned long)GetCurrentProcessId());
+    if (gog_is_dir(tmp_out)) {
+        gog_rmtree(tmp_out); /* leftover from an interrupted import */
+    }
     if (gog_mkdirs(tmp_out) != 0) {
         snprintf(err, err_size, "Could not create temporary directory %s", tmp_out);
-        return -1;
-    }
-    snprintf(cmd, sizeof(cmd), "\"%s\" --gog --silent -d \"%s\" \"%s\"", inno_cmd, tmp_out, exe_path);
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    memset(&pi, 0, sizeof(pi));
-    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        gog_rmtree(tmp_out);
         tmp_out[0] = '\0';
-        snprintf(err, err_size,
-            "innoextract.exe was not found. Install the game via GOG / GOG Galaxy and select the installed folder instead, "
-            "or place innoextract.exe next to Carmageddon-Launcher.exe.");
         return -1;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    GetExitCodeProcess(pi.hProcess, &exit_code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (exit_code != 0) {
-        gog_rmtree(tmp_out);
-        tmp_out[0] = '\0';
-        snprintf(err, err_size, "innoextract failed (exit %lu). Check that the file is a valid GOG installer.",
-            (unsigned long)exit_code);
-        return -1;
-    }
-    return 0;
 #else
     const char* tmpdir = getenv("TMPDIR");
-    pid_t pid;
-    int st = 0;
     if (!tmpdir || !tmpdir[0]) {
         tmpdir = "/tmp";
-    }
-    snprintf(local_inno, sizeof(local_inno), "%s/innoextract", app_root ? app_root : ".");
-    if (gog_is_file(local_inno)) {
-        inno_cmd = local_inno;
     }
     snprintf(tmp_out, tmp_size, "%s/carma-gog-XXXXXX", tmpdir);
     if (!mkdtemp(tmp_out)) {
@@ -760,45 +776,24 @@ static int gog_run_innoextract(const char* app_root, const char* exe_path, char*
         snprintf(err, err_size, "Could not create temporary directory in %s", tmpdir);
         return -1;
     }
-    signal(SIGCHLD, SIG_DFL);
-    pid = fork();
-    if (pid < 0) {
+#endif
+    memset(&io, 0, sizeof(io));
+    memset(&gp, 0, sizeof(gp));
+    gp.opt = opt;
+    gp.p_start = p_start;
+    gp.p_span = p_span;
+    gp.last_pct = -1;
+    io.installer = exe_path;
+    io.out_dir = tmp_out;
+    io.want = gog_inno_want;
+    io.progress = gog_inno_progress;
+    io.progress_user = &gp;
+    if (inno_extract(&io, err, err_size) != 0) {
         gog_rmtree(tmp_out);
         tmp_out[0] = '\0';
-        snprintf(err, err_size, "Could not launch innoextract (fork failed)");
-        return -1;
-    }
-    if (pid == 0) {
-        /* Silence innoextract output in GUI mode */
-        FILE* devnull = fopen("/dev/null", "w");
-        if (devnull) {
-            dup2(fileno(devnull), STDOUT_FILENO);
-            dup2(fileno(devnull), STDERR_FILENO);
-            fclose(devnull);
-        }
-        execlp(inno_cmd, inno_cmd, "--gog", "--silent", "-d", tmp_out, exe_path, (char*)NULL);
-        _exit(127);
-    }
-    while (waitpid(pid, &st, 0) < 0) {
-        if (errno != EINTR) {
-            break;
-        }
-    }
-    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-        int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-        gog_rmtree(tmp_out);
-        tmp_out[0] = '\0';
-        if (code == 127) {
-            snprintf(err, err_size,
-                "`innoextract` is not installed. Install it (e.g. apt/pacman install innoextract), "
-                "or select an already-installed GOG folder instead.");
-        } else {
-            snprintf(err, err_size, "innoextract failed (exit %d). Check that the file is a valid GOG installer.", code);
-        }
         return -1;
     }
     return 0;
-#endif
 }
 
 /* ------------------------------------------------------------------------- */
@@ -933,12 +928,13 @@ static void gog_import_run(const GogImportOptions* opt, GogImportResult* res) {
     }
 
     if (gog_is_file(src)) {
-        gog_report(opt, 0.05f, "Unpacking GOG installer with innoextract...");
-        if (gog_run_innoextract(opt->app_root, src, tmp_dir, sizeof(tmp_dir), res->message, sizeof(res->message)) != 0) {
+        gog_report(opt, 0.01f, "Unpacking GOG installer...");
+        if (gog_unpack_installer(opt, src, 0.01f, 0.44f, tmp_dir, sizeof(tmp_dir), res->message,
+                sizeof(res->message)) != 0) {
             goto cleanup;
         }
         snprintf(work_dir, sizeof(work_dir), "%s", tmp_dir);
-        base_p = 0.25f;
+        base_p = 0.45f;
     } else {
         snprintf(work_dir, sizeof(work_dir), "%s", src);
         base_p = 0.02f;

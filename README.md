@@ -26,9 +26,9 @@ the Python helper script below.
    1. Start `./Carmageddon-Launcher` (Linux) or `Carmageddon-Launcher.exe` (Windows).
    2. Click **Import GOG data…** in the top right (or **drag and drop** your GOG folder or
       `.exe` installer straight onto the launcher window).
-   3. Browse to your installed GOG Max Pack folder (no extra tools needed on either OS) or
-      the offline `.exe` installer (uses `innoextract` — see below), leave the checkboxes as
-      desired, and click **IMPORT GAME DATA**.
+   3. Browse to your installed GOG Max Pack folder or the offline `.exe` installer (both work
+      with no extra tools on either OS — the installer is unpacked by the launcher itself, see
+      below), leave the checkboxes as desired, and click **IMPORT GAME DATA**.
 
    **Option B — Python helper script**
    ```sh
@@ -65,18 +65,22 @@ the Python helper script below.
 - Creates empty `DATA/SAVEGAME/` folders and **never overwrites existing save files** if you
   re-import later.
 
-### Unpacking the `.exe` installer directly (`innoextract`)
+### Unpacking the `.exe` installer directly
 
-- **Using an installed GOG folder** requires no extra software at all (recommended on Windows
-  if you install via GOG Galaxy or run the GOG installer once).
-- **Pointing directly at `setup_carmageddon_max_pack_*.exe`** uses
-  [innoextract](https://constexpr.org/innoextract/) to unpack the Inno Setup archive cleanly
-  without Wine or Windows:
+- **Using an installed GOG folder** requires no extra software at all.
+- **Pointing the launcher at `setup_carmageddon_max_pack_*.exe`** also needs nothing extra, on
+  Linux or Windows: the launcher has a built-in Inno Setup extractor
+  (`tools/launcher/inno_extract.h`, plain C with no libraries or DLLs) that reads the GOG
+  installer in-process — LZMA/LZMA2 decompression, GOG Galaxy split files, SHA-1 and CRC
+  checks — and unpacks only the `CARMA/` and `CARSPLAT/` `DATA/`, `MUSIC/` and `*.GOG` files
+  it needs into a temporary folder, which is deleted afterwards. No Wine, Windows or
+  `innoextract` is involved, and the progress bar follows the unpacking.
+- **The Python helper script** (`tools/import_gog.py`) still uses
+  [innoextract](https://constexpr.org/innoextract/) for `.exe` installers (an installed GOG
+  folder needs nothing extra):
   - Debian / Ubuntu: `sudo apt install innoextract`
   - Arch / CachyOS: `sudo pacman -S innoextract`
   - Fedora: `sudo dnf install innoextract`
-  - Windows: either install the game via GOG first and select the installed folder, or place
-    `innoextract.exe` next to `Carmageddon-Launcher.exe`.
 
 ### Verifying or troubleshooting the import
 
@@ -371,7 +375,7 @@ into the package root.
 # Linux native build (tools/build-all.sh linux)
 sudo apt install build-essential cmake git perl libsdl2-dev libgl-dev
 
-# Optional: unpack GOG .exe installers directly
+# Optional: tools/import_gog.py helper (the launcher unpacks .exe installers by itself)
 sudo apt install innoextract python3
 ```
 
@@ -381,7 +385,7 @@ sudo apt install innoextract python3
 # Linux native build (tools/build-all.sh linux)
 sudo pacman -S base-devel cmake git perl sdl2-compat libglvnd
 
-# Optional: unpack GOG .exe installers directly
+# Optional: tools/import_gog.py helper (the launcher unpacks .exe installers by itself)
 sudo pacman -S innoextract python
 ```
 
@@ -426,7 +430,7 @@ To move to a newer dethrace, check it out and run
 | `tools/import_gog.py` | Import Carmageddon + Splat Pack assets from a GOG `.exe` installer or installed folder, and verify `data/` |
 | `tools/build-all.sh` | Rebuild dethrace and the launcher for Linux and Windows |
 | `tools/make-release.sh` | Build and package clean, asset-free `.tar.gz` and `.zip` archives into `dist/` for GitHub Releases |
-| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, built-in GOG importer in `gog_import.h`, DejaVu Sans font) |
+| `tools/launcher/` | Launcher source (C, SDL2 + Nuklear, built-in GOG importer in `gog_import.h`, built-in Inno Setup extractor in `inno_extract.h`, DejaVu Sans font) |
 | `tools/windows/` | Windows cross-compile toolchain file and SDL2 for MinGW |
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
@@ -443,6 +447,12 @@ To move to a newer dethrace, check it out and run
 - This project is an unofficial fan/community setup and is not affiliated with or endorsed by
   Stainless Games, Interplay, THQ Nordic, or GOG.
 - **dethrace** (`source/`) is licensed under the **GNU General Public License v3.0** (see
-  `source/LICENSE`).
+  `source/LICENSE`). The launcher window and executable icons are derived from
+  dethrace’s `packaging/icon_source.png` under the same license.
 - The **launcher** uses SDL2 (zlib license), Nuklear (public domain / MIT), and the DejaVu
   fonts (free license, see `tools/launcher/vendor/LICENSE-DejaVu`).
+- The launcher's built-in GOG installer extractor (`tools/launcher/inno_extract.h`) is original
+  code under this repository's license and contains no third-party code. It was written from
+  the Inno Setup format as documented by Daniel Scharrer's
+  [innoextract](https://constexpr.org/innoextract/) (zlib license), Igor Pavlov's
+  public-domain LZMA specification, and RFC 1950/1951 (zlib/DEFLATE).
