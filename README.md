@@ -294,7 +294,7 @@ Carmageddon/
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` can be switched from the
   numpad layout to the WASD layout above (done automatically during import unless disabled;
   the originals are kept as `*.numpad-orig`).
-- **dethrace code (13 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (14 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -331,13 +331,17 @@ Carmageddon/
   11. Multi-monitor display targeting: `--display=N` opens the game (fullscreen or windowed)
      on the requested SDL display. The launcher passes its own display index so the game
      follows the launcher on multi-monitor setups.
-  12. High frame-rate pedestrian animation fix: snaps stale pedestrian animation timers
-     instead of fast-forwarding through a backlog at high refresh rates (e.g. 144 Hz /
-     "Monitor"), and guards the stuck-pedestrian check against 0 ms frames so fleeing
-     pedestrians don't loop their startled animation.
+  12. Pedestrian animation fixes: snaps stale pedestrian animation timers instead of
+     fast-forwarding through a backlog at high refresh rates (e.g. 144 Hz / "Monitor"),
+     guards the stuck-pedestrian check against 0 ms frames, prevents pedestrians at blocked
+     path endpoints from rapidly flickering between standing and startled every 50 ms, and
+     keeps fleeing animations running across viewing-angle changes.
   13. Responsive cutscene skipping: drains keys held from the previous menu before playback
      and polls keyboard input continuously during Smacker cutscenes so tapping Enter or Space
      skips them immediately (instead of waiting for the 500 ms keyboard mouldiness timer).
+  14. Cutscenes INI setting: wires `[General] Cutscenes` in `dethrace.ini` to
+     `gCut_scene_override` so disabling **Videos** in the launcher (or setting
+     `Cutscenes = 0`) skips the intro and pre-race cutscenes.
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -430,7 +434,7 @@ tools/make-release.sh --no-build   # packages already-built binaries into dist/
 
 ### Updating dethrace
 
-`source/` is a git checkout of dethrace v0.11.0 with the thirteen local changes applied
+`source/` is a git checkout of dethrace v0.11.0 with the fourteen local changes applied
 (`git diff` shows them; they are also committed on the `local-patches` branch). The widescreen
 change also touches the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
 To move to a newer dethrace, check it out and run
@@ -449,7 +453,7 @@ To move to a newer dethrace, check it out and run
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The thirteen dethrace code changes |
+| `tools/dethrace-local-changes.patch` | The fourteen dethrace code changes |
 | `tools/brender-local-changes.patch` | The widescreen change in BRender's OpenGL driver |
 
 ## Legal
