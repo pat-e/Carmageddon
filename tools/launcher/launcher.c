@@ -14,6 +14,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -786,6 +787,66 @@ static int launch_game(int game, int display) {
 #endif
 }
 
+/* Run by the host's /bin/sh with a percent-encoded file:// URI as $1. It asks the desktop's file
+ * manager directly first: xdg-open follows the "folder" file association, which other programs (Wine,
+ * editors) sometimes take over. No quotes are needed because the URI has no special characters. */
+#define OPEN_FOLDER_SCRIPT \
+    "dbus-send --session --print-reply --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 " \
+    "org.freedesktop.FileManager1.ShowFolders array:string:$1 string: >/dev/null 2>&1 || exec xdg-open $1"
+
+#define FILE_URI_LEN (MAX_PATH_LEN * 3 + 8)
+
+/* Absolute Unix path -> file:// URI. */
+static void file_uri(const char* path, char* out, size_t size) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t n = (size_t)snprintf(out, size, "file://");
+    for (; *path && n + 4 <= size; path++) {
+        unsigned char c = (unsigned char)*path;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("/-._", c)) {
+            out[n++] = (char)c;
+        } else {
+            out[n++] = '%';
+            out[n++] = hex[c >> 4];
+            out[n++] = hex[c & 15];
+        }
+    }
+    out[n] = '\0';
+}
+
+#ifdef _WIN32
+/* Under Wine, "open" would show Wine's own Explorer: use the host's file manager instead.
+ * Returns 0 on real Windows, or if the host command could not be started. */
+static int open_folder_wine_host(const char* path) {
+    typedef char*(CDECL * UnixFileNameFn)(const WCHAR*);
+    UnixFileNameFn unix_file_name = (UnixFileNameFn)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "wine_get_unix_file_name");
+    WCHAR wide[MAX_PATH_LEN];
+    char uri[FILE_URI_LEN];
+    char cmd[FILE_URI_LEN + 512];
+    char* unix_path;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+
+    if (!unix_file_name || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH_LEN)) {
+        return 0;
+    }
+    unix_path = unix_file_name(wide);
+    if (!unix_path) {
+        return 0;
+    }
+    file_uri(unix_path, uri, sizeof(uri));
+    HeapFree(GetProcessHeap(), 0, unix_path);
+    snprintf(cmd, sizeof(cmd), "sh -c \"%s\" sh %s", OPEN_FOLDER_SCRIPT, uri);
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessA("\\\\?\\unix\\bin\\sh", cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+#endif
+
 static void open_folder(const char* path) {
 #ifdef _WIN32
     char p[MAX_PATH_LEN];
@@ -796,14 +857,24 @@ static void open_folder(const char* path) {
             *c = '\\';
         }
     }
-    ShellExecuteA(NULL, "open", p, NULL, NULL, SW_SHOWNORMAL);
+    if (!open_folder_wine_host(p)) {
+        ShellExecuteA(NULL, "open", p, NULL, NULL, SW_SHOWNORMAL);
+    }
 #else
+    char full[PATH_MAX];
+    char uri[FILE_URI_LEN];
     pid_t pid;
+    if (!realpath(path, full)) {
+        status(1, "Could not open %s.", path);
+        return;
+    }
+    file_uri(full, uri, sizeof(uri));
     signal(SIGCHLD, SIG_IGN);
     pid = fork();
     if (pid == 0) {
+        signal(SIGCHLD, SIG_DFL); /* the shell needs its children's exit codes */
         setsid();
-        execlp("xdg-open", "xdg-open", path, (char*)NULL);
+        execl("/bin/sh", "sh", "-c", OPEN_FOLDER_SCRIPT, "sh", uri, (char*)NULL);
         _exit(127);
     }
 #endif
