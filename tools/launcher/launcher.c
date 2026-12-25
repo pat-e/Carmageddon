@@ -1446,6 +1446,9 @@ int main(int argc, char** argv) {
                 if (evt.type == SDL_QUIT) {
                     running = 0;
                 }
+                if (evt.type == SDL_WINDOWEVENT && evt.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    refresh(); /* backups may have been added or removed in the file manager */
+                }
                 if (evt.type == SDL_DROPFILE && evt.drop.file) {
                     if (!imp_running) {
                         snprintf(gog.source_path, sizeof(gog.source_path), "%s", evt.drop.file);
@@ -1686,9 +1689,13 @@ int main(int argc, char** argv) {
                     nk_layout_row_dynamic(ctx, 10, 1);
                     nk_spacing(ctx, 1);
                     {
-                        static const float rb[] = { 0.6f, 0.4f };
-                        nk_layout_row(ctx, NK_DYNAMIC, 26, 2, rb);
+                        static const float rb[] = { 0.38f, 0.22f, 0.4f };
+                        nk_layout_row(ctx, NK_DYNAMIC, 26, 3, rb);
                         nk_label(ctx, "Backups", NK_TEXT_LEFT);
+                        if (nk_button_label(ctx, "Refresh")) {
+                            refresh();
+                            status(0, "Backup list refreshed.");
+                        }
                         if (nk_button_label(ctx, "Open backups folder")) {
                             char dir[MAX_PATH_LEN];
                             backups_dir(dir, sizeof(dir), g_game);

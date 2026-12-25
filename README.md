@@ -166,6 +166,7 @@ In the launcher, the **Saved games** panel shows the current saves (name, rank, 
 | **Restore** | Puts a backup back into the save slots. If you have current saves, they're backed up first ("Before restore *date*"). |
 | **Delete** | Deletes a backup (after you confirm). |
 | **Open backups folder** | Opens `saves/<game>/` in your system's file manager (also when the Windows launcher runs under Wine). |
+| **Refresh** | Re-reads the backups folder, so backups you copied in or removed by hand show up. This also happens whenever you switch back to the launcher window. |
 
 So nothing is ever lost by Reset or Restore: you always get an automatic backup first.
 Backups are plain folders in `saves/carmageddon/` and `saves/splatpack/`. You can copy, rename
