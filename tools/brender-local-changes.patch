@@ -1,3 +1,171 @@
+diff --git a/drivers/glrend/devpixmp.c b/drivers/glrend/devpixmp.c
+index 2d9fae2..29684ad 100644
+--- a/drivers/glrend/devpixmp.c
++++ b/drivers/glrend/devpixmp.c
+@@ -300,26 +300,7 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, rectangleCopy)(br_device_pixelma
+ }
+ 
+ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, rectangleFill)(br_device_pixelmap* self, br_rectangle* rect, br_uint_32 colour) {
+-    GLuint fbo;
+-    GLbitfield mask;
+-    br_uint_8* px8;
+-    br_uint_16* px16;
+-    float a = (float)((colour & 0xFF000000) >> 24) / 255.0f;
+-    float r = (float)((colour & 0x00FF0000) >> 16) / 255.0f;
+-    float g = (float)((colour & 0x0000FF00) >> 8) / 255.0f;
+-    float b = (float)((colour & 0x000000FF) >> 0) / 255.0f;
+-
+-    // TODO: handle the colour format correctly
+     br_rectangle rr;
+-    // if(PixelmapRectangleClip(&rr, rect, (br_pixelmap *)self) == BR_CLIP_REJECT)
+-    // 	return BRE_OK;
+-
+-    // rr.x = self->pm_base_x + rr.x;
+-    // rr.y = self->pm_base_y + rr.y;
+-    // rr.w = self->pm_base_x + rr.x + rr.w;
+-    // rr.y self->pm_base_y + rr.y + rr.h
+-
+-    VIDEOI_BrRectToGL((br_pixelmap*)self, rect);
+ 
+     if (self->use_type == BRT_DEPTH) {
+         //glBindFramebuffer(GL_FRAMEBUFFER, self->asBack.depthbuffer->asBack.glFbo);
+@@ -329,27 +310,52 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, rectangleFill)(br_device_pixelma
+ 
+     if (self->use_type == BRT_OFFSCREEN) {
+         if (self->pm_pixels != NULL) {
+-            switch (self->pm_type) {
+-            case BR_PMT_INDEX_8:
+-                px8 = self->pm_pixels;
+-                for (int y = rect->y; y < rect->y + rect->h; y++) {
+-                    for (int x = rect->x; x < rect->x + rect->w; x++) {
+-                        px8[y * self->pm_width + x] = BR_ALPHA(colour);
+-                    }
+-                }
+-                break;
+-
+-            case BR_PMT_RGB_565:
+-                px16 = self->pm_pixels;
+-                for (int y = rect->y; y < rect->y + rect->h; y++) {
+-                    for (int x = rect->x; x < rect->x + rect->w; x++) {
+-                        px16[y * self->pm_width + x] = colour & 0xffff;
+-                    }
++            // CPU rows run from the top down, unlike GL viewport coordinates.
++            if (PixelmapRectangleClip(&rr, rect, (br_pixelmap*)self) == BR_CLIP_REJECT)
++                return BRE_OK;
++
++            // A sub-window can inherit a lock, bind its parent's pixels later (rear-view
++            // mirror), or acquire its own smaller buffer. Only shared pixels need the base.
++            br_device_pixelmap* owner = self;
++            for (br_device_pixelmap* pm = self->asBack.parent; pm; pm = pm->asBack.parent) {
++                if (pm->asBack.lockedPixels == self->pm_pixels)
++                    owner = pm;
++            }
++            if (self->pm_pixels != owner->asBack.lockedPixels || self->pm_type != owner->pm_type)
++                return BRE_FAIL;
++
++            int left = rr.x;
++            int top = rr.y;
++            if (owner != self) {
++                left += self->pm_base_x - owner->pm_base_x;
++                top += self->pm_base_y - owner->pm_base_y;
++            }
++            int right = left + rr.w;
++            int bottom = top + rr.h;
++            if (left < 0)
++                left = 0;
++            if (top < 0)
++                top = 0;
++            if (right > owner->asBack.lockedWidth)
++                right = owner->asBack.lockedWidth;
++            if (bottom > owner->asBack.lockedHeight)
++                bottom = owner->asBack.lockedHeight;
++            if (left >= right || top >= bottom)
++                return BRE_OK;
++
++            for (int y = top; y < bottom; y++) {
++                br_uint_8* row = (br_uint_8*)self->pm_pixels + y * owner->asBack.lockedStride;
++                switch (self->pm_type) {
++                case BR_PMT_INDEX_8:
++                    memset(row + left, BR_ALPHA(colour), right - left);
++                    break;
++                case BR_PMT_RGB_565:
++                    for (int x = left; x < right; x++)
++                        ((br_uint_16*)row)[x] = colour & 0xffff;
++                    break;
++                default:
++                    return BRE_UNSUPPORTED;
+                 }
+-                break;
+-
+-            default:
+-                return BRE_UNSUPPORTED;
+             }
+         } else {
+             //glBindFramebuffer(GL_FRAMEBUFFER, self->asBack.glFbo);
+@@ -454,6 +460,12 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, allocateSub)(br_device_pixelmap*
+     br_device_pixelmap* pm;
+     br_rectangle out;
+ 
++    /*
++     * Create sub-window (clipped against original)
++     */
++    if (PixelmapRectangleClip(&out, rect, (br_pixelmap*)self) == BR_CLIP_REJECT)
++        return BRE_FAIL;
++
+     /*
+      * Create the new structure and copy
+      */
+@@ -464,14 +476,10 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, allocateSub)(br_device_pixelmap*
+      */
+     *pm = *self;
+ 
+-    /*
+-     * Create sub-window (clipped against original)
+-     */
+-    if (PixelmapRectangleClip(&out, rect, (br_pixelmap*)self) == BR_CLIP_REJECT)
+-        return BRE_FAIL;
+-
+     pm->sub_pixelmap = BR_TRUE;
+     pm->parent_height = self->pm_height;
++    if (self->use_type == BRT_OFFSCREEN)
++        pm->asBack.parent = self;
+ 
+     /*
+      * Pixel rows are not contiguous
+@@ -540,13 +548,18 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, directLock)(br_device_pixelmap*
+     ASSERT(self->use_type == BRT_OFFSCREEN);
+ 
+     if (self->asBack.overlayTexture == 0) {
+-        VIDEOI_BrPixelmapGetTypeDetails(self->pm_type, &gl_internal_format, &gl_format, &gl_type, &gl_elem_bytes, NULL);
++        if (VIDEOI_BrPixelmapGetTypeDetails(self->pm_type, &gl_internal_format, &gl_format, &gl_type, &gl_elem_bytes, NULL) != BRE_OK
++            || self->pm_row_bytes < self->pm_width * gl_elem_bytes || self->pm_height == 0)
++            return BRE_FAIL;
+         glGenTextures(1, &self->asBack.overlayTexture);
+         glBindTexture(GL_TEXTURE_2D, self->asBack.overlayTexture);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+         glTexImage2D(GL_TEXTURE_2D, 0, gl_internal_format, self->pm_width, self->pm_height, 0, gl_format, gl_type, NULL);
+         self->asBack.lockedPixels = BrMemAllocate(self->pm_height * self->pm_row_bytes, BR_MEMORY_PIXELS);
++        self->asBack.lockedWidth = self->pm_width;
++        self->asBack.lockedHeight = self->pm_height;
++        self->asBack.lockedStride = self->pm_row_bytes;
+     }
+ 
+     self->pm_pixels = self->asBack.lockedPixels;
+diff --git a/drivers/glrend/devpixmp.h b/drivers/glrend/devpixmp.h
+index 473b026..08398fb 100644
+--- a/drivers/glrend/devpixmp.h
++++ b/drivers/glrend/devpixmp.h
+@@ -113,7 +113,9 @@ typedef struct br_device_pixelmap {
+             // This is to emulate the ability to lock the backbuffer and write to it as if it
+             // is in main memory
+             // Instead we create a separate writable texture and overlay it on top when double buffering
++            struct br_device_pixelmap *parent;
+             void *lockedPixels;
++            br_uint_16 lockedWidth, lockedHeight, lockedStride;
+             GLuint overlayTexture;
+             int possiblyDirty;
+             int locked;
 diff --git a/drivers/glrend/drv_ip.h b/drivers/glrend/drv_ip.h
 index 52796b7..dccf0eb 100644
 --- a/drivers/glrend/drv_ip.h

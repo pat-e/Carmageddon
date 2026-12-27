@@ -200,10 +200,11 @@ scaled up. With the software renderer everything is scaled up.
 On a screen wider than 4:3 (e.g. 2560×1440), the **3dfx renderer** draws the 3D view across the
 whole width and you see more of the world at the sides; nothing is stretched (the vertical view
 angle stays as in the original). The driver's portrait (pratcam) and its border sit cleanly at
-the upper-left edge of the wide screen at their original proportions, while the rest of the
-dashboard, menus and videos stay 4:3 in the middle. The rear-view mirror and a reduced in-game
-view size keep the original shape. Turn it off with "Widescreen" in the launcher (`Widescreen = 0`)
-to get the original 4:3 picture with black bars. The software renderer is always 4:3.
+the upper-left edge of the wide screen at their original proportions, and in the cockpit the
+rear-view mirror and its frame sit cleanly at the upper-right edge. The rest of the dashboard, menus and videos stay
+4:3 in the middle, and a reduced in-game view size keeps the original shape. Turn it off with
+"Widescreen" in the launcher (`Widescreen = 0`) to get the original 4:3 picture with black bars.
+The software renderer is always 4:3.
 
 Fullscreen is borderless (desktop fullscreen), never exclusive. "Start in fullscreen" in the
 launcher picks which one you get at start, and launching from the launcher opens the game on the
@@ -211,9 +212,15 @@ same monitor the launcher is on (multi-monitor setups). Ctrl+Alt+1/2/3 also leav
 
 ## View distance and car detail
 
-In **Options → Detail**, **Scenery cut-off** controls how far you can see. **Distant** now
-selects 50 game units, the same value shipped with both games. Far, Nearer and Nearest
-still select 30, 25 and 20. Changing unrelated options preserves a custom distance.
+In **Options → Detail**, **Scenery cut-off** controls how far you can see. **Distant** selects
+50 game units (~345 m), the same value shipped with both games; Far, Nearer and Nearest still
+select 30, 25 and 20, and changing unrelated options preserves a custom distance.
+
+On clear tracks with the **3dfx renderer** (and a 24-bit OpenGL depth buffer, which the engine
+now requests with 16-bit fallback), **Distant** automatically extends the forward scenery and
+sky draw distance to **100 game units (~690 m)** so distant mountains and hills stop popping in.
+Fog, dark, underwater, and tunnel views, software rendering, opponent recovery, and pedestrian
+distance all remain at 50 units so atmosphere and gameplay stay intact.
 
 - **Shadows → All cars** lets active cars cast shadows out to the camera's view distance.
   The original cut them off at 6 game units (about 41 m).
@@ -238,6 +245,22 @@ down the road. This is the "Far pedestrians" toggle in the launcher (`Pedestrian
   Only their shouting is limited to the original close range, so distant crowds don't use up
   sound channels.
 - `original` gives you the exact 1997 behaviour.
+
+## Smooth camera
+
+In the original 1997 game, the outside chase camera follows every knock of the car directly and
+can whip back and forth when the car is wedged, tilted, or being rammed — and collisions in
+cockpit view shake the whole dashboard. **Smooth camera** (`SmoothCamera = 1`, on by default)
+steadies both without touching car physics:
+
+- **Chase camera at all speeds:** softens road bumps, kerbs, steering twitches, wall pull-ins,
+  and impacts while keeping cruising distance steady and cornering responsive. Below 36 km/h,
+  when tilted, or right after a hit, stronger stabilisation favours a trailing view so the
+  camera stays calm even when stuck or rammed.
+- **Cockpit view:** disables collision shake on the dashboard while keeping head-turn
+  animations, real car pitch/roll (for loops and ramps), and power-up effects intact.
+- **Original 1997 feel:** untick **Smooth camera** in the launcher (or set `SmoothCamera = 0` /
+  `--smooth-camera=0`) to restore the original chase camera and cockpit impact shake 1:1.
 
 ## Main menu going back to the intro
 
@@ -283,6 +306,7 @@ both operating systems.
 | `Hires` | High resolution | 1 = 640×480, 0 = 320×200 |
 | `Cutscenes` | Videos | Play the intro and in-between videos |
 | `PhysicsPerFrame` | Smooth physics | Smoother car movement than the original 40 ms physics step |
+| `SmoothCamera` | Smooth camera | 1 = smooth chase camera at all speeds and no cockpit impact shake (default), 0 = original 1997 camera and shake |
 | `[Sound] Enabled` | Sound and music | Sound effects and music |
 | `FPSLimit` | Frame-rate limit | 30/60/120/144/240, or 0 = "Monitor": as fast as the screen refreshes (vsync), e.g. 144 on a 144 Hz monitor |
 | `MenuIdleTimeout` | Idle main menu replays the intro after | Seconds before the start-up menu goes back to the intro; 0 = never; default 120 |
@@ -332,7 +356,7 @@ Carmageddon/
 - **Keyboard layout:** `DATA/KEYMAP_0.TXT` and `DATA/DKEYMAP0.TXT` can be switched from the
   numpad layout to the WASD layout above (done automatically during import unless disabled;
   the originals are kept as `*.numpad-orig`).
-- **dethrace code (15 local changes, see `tools/dethrace-local-changes.patch`):**
+- **dethrace code (18 local changes, see `tools/dethrace-local-changes.patch`):**
   1. W/A/S/D also navigate the menus.
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
@@ -382,6 +406,32 @@ Carmageddon/
      `Cutscenes = 0`) skips the intro and pre-race cutscenes.
   15. Original CDs without `DATA/PIXELMAP/SMOKE.PIX` use the software renderer automatically.
       Other games keep the selected 3dfx setting.
+  16. Smooth camera (`SmoothCamera` or `--smooth-camera=0|1`, on by default):
+      - Softens road bumps, kerbs, steering changes, wall pull-ins, and impacts at all speeds
+        while tracking travelled distance so cruising stays steady without drift or braking
+        overshoot; uses shorter camera frame times above 100 fps.
+      - Increases damping below 36 km/h, when tilted, or right after a collision, holding a
+        trailing view and latching wall-slide direction to stop violent shaking when stuck or
+        rammed. Works in standard action replay and leaves car physics untouched.
+      - Disables collision shake on the cockpit dashboard while preserving head-turn slides,
+        real car pitch and roll, and power-up effects. `SmoothCamera = 0` restores the original
+        1997 chase camera and cockpit shake.
+  17. Widescreen cockpits (hi-res, 3dfx renderer, wide windows only):
+      - Moves the rear-view mirror and its painted frame to the upper-right edge of the wide
+        screen (matching the pratcam on the left) across all 17 Carmageddon and Splat Pack
+        cockpits, seamlessly filling the old mirror area in the dashboard. Unknown or modded
+        cockpit names/sizes keep the original mirror position.
+      - Fixes 10 of the 17 hi-res cockpits whose 638-pixel view width (instead of 640) stopped
+        them from filling wide windows or left-aligning the pratcam (Screwie, Buster, Otis,
+        Pitbull, Vlad, Tassle, Ivan, Dump, Doozer, Monster).
+      - Fixes a BRender `rectangleFill` stride/clipping bug where, on tracks with fog or without
+        a sky, the mirror's background fill painted over the top of the screen and 638-pixel
+        views painted over the whole screen (even in 4:3). Touches BRender's OpenGL driver.
+  18. Extended scenery draw distance & 24-bit OpenGL depth buffer: requests a 24-bit depth
+      buffer for 3dfx windows (with 16-bit fallback) and automatically extends the forward
+      scenery and sky draw distance to 100 units (~690 m) on clear tracks when **Scenery
+      cut-off** is on **Distant (50)**. Fog, dark, underwater/tunnel views, software mode,
+      custom distances, opponent recovery, and pedestrian range stay at 50 units.
 - **Launcher:** new (`tools/launcher/launcher.c`).
 - The original DOS programs, drivers and disc images were removed; dethrace doesn't use them.
 
@@ -478,9 +528,9 @@ tools/make-release.sh --no-build   # packages already-built binaries into dist/
 
 ### Updating dethrace
 
-`source/` is a git checkout of dethrace v0.11.0 with the fifteen local changes applied
-(`git diff v0.11.0` shows them on the `local-patches` branch). The widescreen
-change also touches the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
+`source/` is a git checkout of dethrace v0.11.0 with the eighteen local changes applied
+(`git diff v0.11.0` shows them on the `local-patches` branch). The widescreen and mirror-fill
+changes also touch the BRender submodule (`source/lib/BRender-v1.3.2`, branch `local-patches`).
 To move to a newer dethrace, check it out and run
 `git apply ../tools/dethrace-local-changes.patch`, then in `source/lib/BRender-v1.3.2`
 `git apply ../../../tools/brender-local-changes.patch`.
@@ -498,8 +548,8 @@ To move to a newer dethrace, check it out and run
 | `tools/cue_extract.py` | Split a BIN/CUE disc image into a data ISO and Ogg Vorbis music tracks |
 | `tools/carma_txt.py` | Decode/encode Carmageddon's obfuscated `.TXT` data files |
 | `tools/wasd_keymap.py` | Apply the WASD layout to `KEYMAP_0.TXT` / `DKEYMAP0.TXT` |
-| `tools/dethrace-local-changes.patch` | The fifteen dethrace code changes |
-| `tools/brender-local-changes.patch` | The widescreen change in BRender's OpenGL driver |
+| `tools/dethrace-local-changes.patch` | The eighteen dethrace code changes |
+| `tools/brender-local-changes.patch` | The widescreen and rectangle-fill fixes in BRender's OpenGL driver |
 
 ## Legal
 

@@ -1214,7 +1214,7 @@ static void small_label(struct nk_context* ctx, const char* text, struct nk_colo
 }
 
 typedef struct {
-    nk_bool fullscreen, emulate3dfx, hires, cutscenes, physics, sound, far_peds, widescreen;
+    nk_bool fullscreen, emulate3dfx, hires, cutscenes, physics, smooth_camera, sound, far_peds, widescreen;
     int fps_index;
     int scale_index;
     int idle_index;
@@ -1249,6 +1249,7 @@ static void settings_load(Settings* s) {
     s->widescreen = ini_get_int("General", "Widescreen", 1) != 0;
     s->cutscenes = ini_get_int("General", "Cutscenes", 0) != 0;
     s->physics = ini_get_int("General", "PhysicsPerFrame", 0) != 0;
+    s->smooth_camera = ini_get_int("General", "SmoothCamera", 1) != 0;
     s->sound = ini_get_int("Sound", "Enabled", 1) != 0;
     {
         double sc = ini_get_float("General", "WindowScale", 2.0);
@@ -1287,17 +1288,55 @@ static void settings_load(Settings* s) {
     }
 }
 
-static void toggle(struct nk_context* ctx, const char* label, const char* hint, nk_bool* value, const char* section,
+/* Returns whether the mouse is over the setting (checkbox, label or hint). */
+static nk_bool toggle(struct nk_context* ctx, const char* label, const char* hint, nk_bool* value, const char* section,
     const char* key, int invert) {
     nk_bool before = *value;
+    struct nk_rect area;
     nk_layout_row_dynamic(ctx, 24, 1);
+    area = nk_widget_bounds(ctx);
     nk_checkbox_label(ctx, label, value);
     if (hint) {
+        struct nk_rect hint_area;
         nk_layout_row_dynamic(ctx, 14, 1);
+        hint_area = nk_widget_bounds(ctx);
+        area.h = hint_area.y + hint_area.h - area.y;
         small_label(ctx, hint, COL_GREY);
     }
     if (before != *value && key != NULL) {
         ini_set_int(section, key, invert ? !*value : !!*value);
+    }
+    /* Not where the setting is scrolled out of the panel. */
+    return nk_input_is_mouse_hovering_rect(&ctx->input, area)
+        && nk_input_is_mouse_hovering_rect(&ctx->input, ctx->current->layout->clip);
+}
+
+/* Like nk_tooltip, but with several lines, and moved to stay inside the window. Call it last: Nuklear ignores the
+   mouse and keyboard in everything that comes after a tooltip. */
+static void tooltip_lines(struct nk_context* ctx, const char* const* lines, int count, float window_w, float window_h) {
+    const struct nk_style_window* style = &ctx->style.window;
+    const struct nk_user_font* font = &g_font_small->handle;
+    const struct nk_vec2 mouse = ctx->input.mouse.pos;
+    const float row_h = 17;
+    struct nk_vec2 offset = nk_vec2(14, 18);
+    float w = 0, h;
+    int i;
+    for (i = 0; i < count; i++) {
+        float line_w = font->width(font->userdata, font->height, lines[i], nk_strlen(lines[i]));
+        w = NK_MAX(w, line_w);
+    }
+    w += 2 * (style->popup_padding.x + style->popup_border) + 2;
+    h = count * (row_h + style->spacing.y) + 2 * (style->popup_padding.y + style->popup_border);
+    offset.x = NK_MIN(offset.x, window_w - 8 - w - mouse.x);
+    if (mouse.y + offset.y + h > window_h - 8) {
+        offset.y = -h - 8;
+    }
+    if (nk_tooltip_begin_offset(ctx, w, NK_TOP_LEFT, offset)) {
+        nk_layout_row_dynamic(ctx, row_h, 1);
+        for (i = 0; i < count; i++) {
+            small_label(ctx, lines[i], COL_TEXT);
+        }
+        nk_tooltip_end(ctx);
     }
 }
 
@@ -1315,6 +1354,7 @@ int main(int argc, char** argv) {
     int naming = 0;
     int confirm = CONFIRM_NONE;
     char confirm_target[128] = "";
+    nk_bool camera_hovered = nk_false;
     char data_ok[2];
     GogUi gog;
     int i;
@@ -1348,7 +1388,7 @@ int main(int argc, char** argv) {
         /* Tall enough for every setting without scrolling, but never taller than the usable screen
            (the settings panel scrolls if it has to). */
         SDL_Rect usable;
-        win_h = 950;
+        win_h = 1000;
         if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.h > 0 && usable.h - 40 < win_h) {
             win_h = usable.h - 40 < 560 ? 560 : usable.h - 40;
         }
@@ -1481,7 +1521,7 @@ int main(int argc, char** argv) {
             float used;
             static const float hdr_ratio[] = { 0.72f, 0.28f };
             static const float top_ratio[] = { 0.25f, 0.25f, 0.5f };
-            static const float col_ratio[] = { 0.44f, 0.56f };
+            float col_w[2];
 
             /* Header */
             nk_layout_row(ctx, NK_DYNAMIC, 42, 2, hdr_ratio);
@@ -1543,9 +1583,14 @@ int main(int argc, char** argv) {
                 used = (gap.y + gap.h + sp) - region.y + (24 + sp) + ctx->style.window.padding.y;
             }
             nk_spacing(ctx, 1);
-            nk_layout_row(ctx, NK_DYNAMIC, region.h - used, 2, col_ratio);
+            /* Whole pixels: Nuklear rounds rows in a panel of fractional width up to a pixel too wide, and then
+               shows a horizontal scrollbar. */
+            col_w[0] = (float)(int)((region.w - ctx->style.window.spacing.x) * 0.44f);
+            col_w[1] = (float)(int)(region.w - ctx->style.window.spacing.x - col_w[0]);
+            nk_layout_row(ctx, NK_STATIC, region.h - used, 2, col_w);
 
             /* Settings column */
+            camera_hovered = nk_false;
             if (nk_group_begin(ctx, "Settings (both games)", NK_WINDOW_BORDER | NK_WINDOW_TITLE)) {
                 toggle(ctx, "Start in fullscreen", "Alt+Enter switches in-game; never exclusive", &settings.fullscreen, "General",
                     "Windowed", 1);
@@ -1557,6 +1602,8 @@ int main(int argc, char** argv) {
                 toggle(ctx, "Videos", "Intro and in-between cutscenes", &settings.cutscenes, "General", "Cutscenes", 0);
                 toggle(ctx, "Smooth physics", "Physics every frame (less judder)", &settings.physics, "General",
                     "PhysicsPerFrame", 0);
+                camera_hovered = toggle(ctx, "Smooth camera", "Smooth chase view, no cockpit shake (off = 1997)",
+                    &settings.smooth_camera, "General", "SmoothCamera", 0);
                 toggle(ctx, "Sound and music", NULL, &settings.sound, "Sound", "Enabled", 0);
                 {
                     nk_bool before = settings.far_peds;
@@ -1740,6 +1787,17 @@ int main(int argc, char** argv) {
                 small_label(ctx, g_status, g_status_error ? COL_RED : COL_GREEN);
             } else {
                 small_label(ctx, "Settings are saved immediately to dethrace.ini.  Esc closes the launcher.", COL_GREY);
+            }
+
+            /* Tooltip, not over a dialog and not while the mouse is outside the window */
+            if (camera_hovered && confirm == CONFIRM_NONE && !gog.open && SDL_GetMouseFocus() == win) {
+                static const char* const camera_tip[] = {
+                    "On: smooths the chase camera at all speeds, so bumps, bends,",
+                    "knocks, walls and being stuck or rammed do not shake the view.",
+                    "In the cockpit, impacts no longer shake the dashboard.",
+                    "Off: restores the original 1997 style for both, 1:1.",
+                };
+                tooltip_lines(ctx, camera_tip, (int)(sizeof(camera_tip) / sizeof(camera_tip[0])), (float)ww, (float)wh);
             }
 
             /* Confirmation dialog */

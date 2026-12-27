@@ -1,12 +1,12 @@
 diff --git a/lib/BRender-v1.3.2 b/lib/BRender-v1.3.2
-index d874c6f..95e8031 160000
+index d874c6f..712e373 160000
 --- a/lib/BRender-v1.3.2
 +++ b/lib/BRender-v1.3.2
 @@ -1 +1 @@
 -Subproject commit d874c6f7946ba7aaf492928b212e022c4cece1a4
-+Subproject commit 95e8031df9ecdfb4c211664c40b070d2a544b8a1
++Subproject commit 712e373ff6e4b06a3e00f8fb44e16ac68cb2847b
 diff --git a/src/DETHRACE/common/car.c b/src/DETHRACE/common/car.c
-index 289f2e1..71d8456 100644
+index 289f2e1..ae21e13 100644
 --- a/src/DETHRACE/common/car.c
 +++ b/src/DETHRACE/common/car.c
 @@ -4248,6 +4248,17 @@ int GetBoundsEdge(br_vector3* pos, br_vector3* edge, br_bounds* pB, int plane1,
@@ -42,6 +42,732 @@ index 289f2e1..71d8456 100644
  #ifdef DETHRACE_FIX_BUGS
  // This avoids out-of-bounds access when having lots of cars
  #define CAR_IS_IT_OR_FOX(CAR) (gIt_or_fox >= 0 && gNet_players[gIt_or_fox].car == (CAR))
+@@ -4942,7 +4957,11 @@ void PositionExternalCamera(tCar_spec* c, tU32 pTime) {
+         } else {
+             switch (gAction_replay_camera_mode * gAction_replay_mode) {
+             case eAction_replay_standard:
+-                NormalPositionExternalCamera(c, pTime);
++                if (harness_game_config.smooth_camera) {
++                    SmoothExternalCamera(c, pTime);
++                } else {
++                    NormalPositionExternalCamera(c, pTime);
++                }
+                 break;
+             case eAction_replay_action:
+                 CheckDisablePlingMaterials(c);
+@@ -5378,6 +5397,555 @@ void RestoreCameraPosition(int i) {
+     gSave_camera[i].saved = 0;
+ }
+ 
++// Local patch (SmoothCamera): the original chase camera copies every movement of the car: each bump,
++// twitch and knock shakes the whole view, and it gets worse when the car is stuck or lying on its side
++// and gets rammed. There are two parts to the fix, and neither touches the cars themselves:
++//  - UpdateSteadyCamera/WantTrailingCamera stop the original code from flipping between its camera
++//    modes and headings on every knock (used by NormalPositionExternalCamera, SwingCamera and
++//    CollideCamera2);
++//  - SmoothExternalCamera filters what is left at any speed: lightly when driving normally, strongly
++//    when the car is slow, stuck or being knocked about.
++// Speeds are in m/s, like tCar_spec.v. Distances are in game units (WORLD_SCALE = 6.9 m).
++#define STEADY_SLOW_SPEED 4.0f            // strong smoothing up to this speed...
++#define STEADY_FAST_SPEED 10.0f           // ...fading to light at this one
++#define STEADY_TILTED 0.6f                // car's "up" is less than this upright (about 53 degrees over)
++#define STEADY_CONTACT_TIME 600           // ms after a collision that still count as "just hit"
++#define STEADY_MAX_FAST_TIME 2000         // ms a knock may keep the strong smoothing on above the fast speed
++#define STEADY_LONG_AGO 1000000           // "no collision to speak of", in ms
++#define STEADY_ATTACK_TAU 0.1f            // time constants in seconds
++#define STEADY_RELEASE_TAU 0.5f
++#define STEADY_VELOCITY_TAU 0.15f
++#define STEADY_PIVOT_SLACK 0.3f           // the further the car is ahead of the view, the faster it catches up
++#define STEADY_YAW_SLACK 0.25f            // same for the angle, in radians
++// For SteadyMix: the first value is for light smoothing, the second one for strong smoothing
++#define STEADY_PIVOT_TAU 0.1f, 0.15f
++#define STEADY_RISE_TAU 0.07f, 0.18f      // the car going up and down
++#define STEADY_HEIGHT_TAU 0.08f, 0.18f
++#define STEADY_PULL_IN_TAU 0.055f, 0.12f
++#define STEADY_PULL_OUT_TAU 0.22f, 0.5f
++#define STEADY_PUSHED_OUT_TAU 0.5f, 1.0f  // when another car on top of the camera pushes it further away
++#define STEADY_YAW_TAU 0.06f, 0.15f
++#define STEADY_PULL_OUT_DELAY 100.0f, 300.0f // ms to wait before moving out again when something was in the way
++
++typedef struct tSteady_camera {
++    // decisions
++    int restart;      // the view was set up afresh: do not smooth towards it
++    int snap_heading; // SwingCamera: take over the new heading at once
++    int slide_down;   // CollideCamera2: slide down the wall instead of up
++    tU32 contact_age; // ms since the car last hit something
++    tU32 fast_age;    // ms since the car was last below STEADY_FAST_SPEED
++    // filter
++    int valid;
++    tCar_spec* car;
++    br_actor* camera;
++    br_vector3 car_pos;    // where the car was
++    br_vector3 raw_pos;    // where the original code put the camera
++    br_matrix34 out_matrix; // last good camera transform
++    br_vector3 pivot;      // smoothed car position
++    br_vector3 velocity;   // average horizontal velocity of the car, game units per second
++    br_scalar weight;      // 0 = light smoothing, 1 = strong smoothing
++    br_scalar distance;    // camera relative to the pivot
++    br_scalar height;
++    br_scalar yaw;
++    br_scalar yaw_rate;
++    br_scalar raw_yaw;
++    br_scalar zoom;
++    br_scalar pull_out_delay;
++} tSteady_camera;
++
++static tSteady_camera gSteady_camera; // InitialiseExternalCamera sets it up
++
++static br_scalar SteadyStep(br_scalar pLow, br_scalar pHigh, br_scalar pValue) {
++    br_scalar t;
++
++    t = CONSTRAIN_BETWEEN(0.0f, 1.0f, (pValue - pLow) / (pHigh - pLow));
++    return t * t * (3.0f - 2.0f * t);
++}
++
++// Share of the remaining difference to cover in pDt seconds, independent of the frame rate
++static br_scalar SteadyFactor(br_scalar pDt, br_scalar pTau) {
++
++    if (pTau < 0.0001f) {
++        return 1.0f;
++    }
++    return 1.0f - (br_scalar)exp(-pDt / pTau);
++}
++
++static br_scalar SteadyMix(br_scalar pLight, br_scalar pStrong) {
++
++    return pLight + gSteady_camera.weight * (pStrong - pLight);
++}
++
++static br_scalar SteadyWrapAngle(br_scalar pAngle) {
++
++    pAngle = (br_scalar)fmod(pAngle, 2.0 * PI);
++    if (pAngle > (br_scalar)PI) {
++        pAngle -= (br_scalar)(2.0 * PI);
++    } else if (pAngle < (br_scalar)-PI) {
++        pAngle += (br_scalar)(2.0 * PI);
++    }
++    return pAngle;
++}
++
++// Not c->speed: action replay restores v only
++static br_scalar SteadySpeed(tCar_spec* c) {
++
++    return (br_scalar)BR_LENGTH2(c->v.v[0], c->v.v[2]);
++}
++
++static void ForgetSteadyCamera(void) {
++
++    gSteady_camera.restart = 1;
++    gSteady_camera.slide_down = 0;
++    gSteady_camera.contact_age = STEADY_LONG_AGO;
++    gSteady_camera.fast_age = 0;
++}
++
++static void UpdateSteadyCamera(tCar_spec* c, tU32 pTime) {
++    br_scalar speed;
++    br_scalar up;
++
++    speed = SteadySpeed(c);
++    up = c->car_master_actor->t.t.mat.m[1][1];
++    if (c->frame_collision_flag) {
++        gSteady_camera.contact_age = 0;
++    } else if (gSteady_camera.contact_age < STEADY_LONG_AGO) {
++        gSteady_camera.contact_age += pTime;
++    }
++    if (speed < STEADY_FAST_SPEED) {
++        gSteady_camera.fast_age = 0;
++    } else if (gSteady_camera.fast_age < STEADY_LONG_AGO) {
++        gSteady_camera.fast_age += pTime;
++    }
++    // Sliding the camera down a wall only makes sense when driving upside down (on a ceiling), not
++    // when lying on the roof
++    if (gSteady_camera.slide_down) {
++        if (up > -0.2f || speed < 4.0f) {
++            gSteady_camera.slide_down = 0;
++        }
++    } else if (up < -0.35f && speed > 6.0f && gSteady_camera.contact_age >= STEADY_CONTACT_TIME) {
++        gSteady_camera.slide_down = 1;
++    }
++}
++
++// The trailing camera (mode 1) is dragged along behind the car whatever way it points. The others
++// follow the car's heading, which means nothing while it is being shoved around.
++static int WantTrailingCamera(tCar_spec* c) {
++    br_scalar speed;
++    br_scalar forward_speed;
++    int tilted;
++    int trailing;
++
++    trailing = gCamera_mode == 1;
++    tilted = c->car_master_actor->t.t.mat.m[1][1] < STEADY_TILTED;
++    speed = SteadySpeed(c);
++    forward_speed = (br_scalar)fabs(c->speedo_speed) * WORLD_SCALE * 1000.0f;
++    if (speed < STEADY_FAST_SPEED) {
++        if (tilted || (trailing && gSteady_camera.contact_age < STEADY_CONTACT_TIME)) {
++            return 1;
++        }
++        // Sliding sideways (0.69 m/s: FinishCars uses the velocity as heading from there on)
++        return speed > 0.69f && forward_speed < speed * (trailing ? 0.7f : 0.5f);
++    }
++    if (!trailing) {
++        return 0;
++    }
++    // Bounced off something: do not swing round to look the other way straight away
++    return tilted
++        || (gSteady_camera.contact_age < STEADY_CONTACT_TIME && speed < 15.0f
++            && c->v.v[0] * gView_direction.v[0] + c->v.v[2] * gView_direction.v[2] < 0.0f);
++}
++
++// How much of the way from the car to the camera is free, leaving room for the near clip plane
++static br_scalar SteadyClearance(br_vector3* pCar_pos, br_vector3* pCam_pos) {
++    br_vector3 dir;
++    br_vector3 normal;
++    br_material* material;
++    br_scalar length;
++    br_scalar reach;
++    br_scalar margin;
++    br_scalar facing;
++    br_scalar t;
++
++    BrVector3Sub(&dir, pCam_pos, pCar_pos);
++    length = BrVector3Length(&dir);
++    if (length < 0.001f) {
++        return 1.0f;
++    }
++    margin = ((br_camera*)gCamera->type_data)->hither_z * 3.0f;
++    reach = length + 4.0f * margin;
++    BrVector3Scale(&dir, &dir, reach / length);
++    FindFace(pCar_pos, &dir, &normal, &t, &material);
++    if (t > 1.0f) {
++        return 1.0f;
++    }
++    facing = (br_scalar)fabs(BrVector3Dot(&normal, &dir)) / reach;
++    t = (t * reach - margin / MAX(facing, 0.25f)) / length;
++    return CONSTRAIN_BETWEEN(0.0f, 1.0f, t);
++}
++
++static void PullInSteadyCamera(br_vector3* pCar_pos, br_vector3* pCam_pos) {
++    br_vector3 tv;
++    br_scalar clear;
++
++    clear = SteadyClearance(pCar_pos, pCam_pos);
++    if (clear < 1.0f) {
++        BrVector3Sub(&tv, pCam_pos, pCar_pos);
++        BrVector3Scale(&tv, &tv, clear);
++        BrVector3Add(pCam_pos, pCar_pos, &tv);
++    }
++}
++
++// The original code only checked its own camera position. Make sure that the smoothed one is not
++// behind a wall or under the ground either.
++static void KeepSteadyCameraClear(tCar_spec* c, br_vector3* pRaw_pos, br_vector3* pCam_pos) {
++    br_vector3 pos;
++    br_vector3 tv;
++    br_matrix34 mat;
++    tBounds bnds;
++    tFace_ref face_list[3];
++    br_scalar margin;
++    br_scalar clear;
++    br_scalar raw_length;
++    br_scalar d;
++    int i;
++    int count;
++
++    BrVector3Copy(&pos, pCam_pos);
++    clear = SteadyClearance(&c->pos, &pos);
++    if (clear < 1.0f) {
++        // Move in. When driving, straight towards the car: that way the view does not tilt. Otherwise
++        // stay at the same height, or as high as possible.
++        pos.v[0] = c->pos.v[0] + clear * (pos.v[0] - c->pos.v[0]);
++        pos.v[1] = c->pos.v[1] + SteadyMix(clear, 1.0f) * (pos.v[1] - c->pos.v[1]);
++        pos.v[2] = c->pos.v[2] + clear * (pos.v[2] - c->pos.v[2]);
++        PullInSteadyCamera(&c->pos, &pos);
++
++        // No room here: go as far towards the original position as necessary
++        BrVector3Sub(&tv, pRaw_pos, &c->pos);
++        raw_length = BrVector3Length(&tv);
++        for (i = 1; i <= 4; i++) {
++            BrVector3Sub(&tv, &pos, &c->pos);
++            if (BrVector3Length(&tv) >= 0.6f * raw_length) {
++                break;
++            }
++            BrVector3Sub(&tv, pRaw_pos, pCam_pos);
++            BrVector3Scale(&tv, &tv, i / 4.0f);
++            BrVector3Add(&pos, pCam_pos, &tv);
++            PullInSteadyCamera(&c->pos, &pos);
++        }
++    }
++
++    // Same as in CollideCamera2: keep the near clip plane out of walls next to the camera
++    margin = ((br_camera*)gCamera->type_data)->hither_z * 3.0f;
++    BrMatrix34Identity(&mat);
++    bnds.mat = &mat;
++    BrVector3Set(&tv, margin, margin, margin);
++    BrVector3Sub(&bnds.original_bounds.min, &pos, &tv);
++    BrVector3Add(&bnds.original_bounds.max, &pos, &tv);
++    count = FindFacesInBox(&bnds, face_list, COUNT_OF(face_list));
++    for (i = 0; i < count; i++) {
++        BrVector3Sub(&tv, &pos, &face_list[i].v[0]);
++        d = BrVector3Dot(&face_list[i].normal, &tv);
++        if (d >= 0.0f && d < margin) {
++            BrVector3Scale(&tv, &face_list[i].normal, margin - d);
++            BrVector3Accumulate(&pos, &tv);
++        }
++    }
++    if (count > 0) {
++        PullInSteadyCamera(&c->pos, &pos); // not round a corner, though
++    }
++    BrVector3Copy(pCam_pos, &pos);
++}
++
++// PointCameraAtCar for the smoothed car position. pYaw is where the camera is, seen from the car.
++static void PointSteadyCamera(br_matrix34* m2, br_vector3* pTarget, br_scalar pYaw) {
++    br_vector3 to_target;
++    br_vector3 vn;
++    br_scalar dist;
++    br_scalar trust;
++    br_angle theta;
++
++    BrVector3Sub(&to_target, pTarget, (br_vector3*)m2->m[3]);
++    dist = (br_scalar)BR_LENGTH2(to_target.v[0], to_target.v[2]);
++    BrVector3Set(&vn, -(br_scalar)sin(pYaw), 0.0f, -(br_scalar)cos(pYaw));
++    // Straight above the car there is no direction to look in: go by the angle instead
++    trust = SteadyStep(0.05f, 0.25f, dist);
++    if (trust > 0.0f) {
++        br_vector3 blend;
++
++        BrVector3Set(&blend,
++            vn.v[0] + trust * (to_target.v[0] / dist - vn.v[0]),
++            0.0f,
++            vn.v[2] + trust * (to_target.v[2] / dist - vn.v[2]));
++        if (BrVector3LengthSquared(&blend) > 0.01f) {
++            BrVector3Normalise(&vn, &blend);
++        }
++    }
++    m2->m[0][0] = -vn.v[2];
++    m2->m[0][1] = 0.0f;
++    m2->m[0][2] = vn.v[0];
++    m2->m[1][0] = 0.0f;
++    m2->m[1][1] = 1.0f;
++    m2->m[1][2] = 0.0f;
++    m2->m[2][0] = -vn.v[0];
++    m2->m[2][1] = 0.0f;
++    m2->m[2][2] = -vn.v[2];
++    dist = BrVector3Dot(&to_target, &vn);
++    theta = -BrRadianToAngle(atan2(m2->m[3][1] - pTarget->v[1], dist)) + ((br_camera*)gCamera->type_data)->field_of_view / 5;
++    BrMatrix34PreRotateX(m2, theta);
++}
++
++// Where the original camera is, seen from the car
++static br_scalar SteadyRawYaw(tCar_spec* c, br_vector3* pOffset, br_scalar pDistance) {
++    br_vector3 wish;
++    br_scalar wish_distance;
++    br_scalar trust;
++    br_scalar x;
++    br_scalar z;
++
++    x = 0.0f;
++    z = 0.0f;
++    // Squeezed against a wall it is nearly above the car, and the slightest move changes the angle a
++    // lot. Then go by where it would have been without the wall.
++    trust = SteadyStep(0.1f, 0.35f, pDistance);
++    if (pDistance > 0.001f) {
++        x = trust * pOffset->v[0] / pDistance;
++        z = trust * pOffset->v[2] / pDistance;
++    }
++    BrVector3Sub(&wish, &gCamera_pos_before_collide, &c->pos);
++    wish_distance = (br_scalar)BR_LENGTH2(wish.v[0], wish.v[2]);
++    if (wish_distance > 0.001f) {
++        x += (1.0f - trust) * wish.v[0] / wish_distance;
++        z += (1.0f - trust) * wish.v[2] / wish_distance;
++    }
++    if (x * x + z * z < 0.01f) {
++        return gSteady_camera.raw_yaw;
++    }
++    return (br_scalar)atan2(x, z);
++}
++
++// Move the pivot along at the car's average velocity. Not when it is slow: being shoved to and fro is
++// not going anywhere.
++static void SteadyMoveAlong(tCar_spec* c, br_scalar pDt) {
++    tSteady_camera* s;
++    br_vector3 moved;
++    br_vector3 velocity;
++    br_vector3 change;
++    br_scalar speed;
++    br_scalar average;
++    br_scalar direction;
++    br_scalar along;
++    br_scalar steady;
++    br_scalar f;
++
++    // Replay keeps the recorded velocity even when the picture is paused. Filter in recorded
++    // time so reversing playback never has to unwind the previous direction of travel.
++    if (gAction_replay_mode && ReplayIsPaused()) {
++        return;
++    }
++    s = &gSteady_camera;
++    BrVector3InvScale(&velocity, &c->v, WORLD_SCALE);
++    velocity.v[1] = 0.0f;
++    BrVector3Sub(&change, &velocity, &s->velocity);
++    speed = BrVector3Length(&velocity);
++    steady = 1.0f - SteadyStep(0.15f, 0.4f, BrVector3Length(&change) / MAX(speed, 0.1f));
++    BrVector3Scale(&change, &change, SteadyFactor(pDt, STEADY_VELOCITY_TAU));
++    BrVector3Accumulate(&s->velocity, &change);
++
++    average = BrVector3Length(&s->velocity);
++    f = SteadyStep(STEADY_SLOW_SPEED, STEADY_FAST_SPEED, MIN(speed, average) * WORLD_SCALE);
++    if (f == 0.0f) {
++        return;
++    }
++
++    // At high frame rates the physics and camera steps differ. Follow the actual distance
++    // travelled along the filtered heading, never carrying old speed through a stop or bounce.
++    BrVector3Sub(&moved, &c->pos, &s->car_pos);
++    direction = gAction_replay_mode && GetReplayRate() < 0.0f ? -1.0f : 1.0f;
++    along = direction * BrVector3Dot(&moved, &s->velocity) / average;
++    if (along < 0.000001f) {
++        return;
++    }
++    f *= MIN(along / average, (1.0f + 3.0f * steady) * pDt);
++    BrVector3Scale(&change, &s->velocity, direction * f);
++    BrVector3Accumulate(&s->pivot, &change);
++}
++
++// NormalPositionExternalCamera with its result smoothed
++void SmoothExternalCamera(tCar_spec* c, tU32 pTime) {
++    tSteady_camera* s;
++    br_matrix34* m2;
++    br_vector3* cam_pos;
++    br_vector3 offset;
++    br_vector3 tv;
++    br_scalar dt;
++    br_scalar look;
++    br_scalar raw_distance;
++    br_scalar normal_distance;
++    br_scalar raw_yaw;
++    br_scalar raw_rate;
++    br_scalar slow;
++    br_scalar lag;
++    br_scalar f;
++    br_scalar omega;
++    br_scalar temp;
++    int restart;
++
++    s = &gSteady_camera;
++    m2 = &gCamera->t.t.mat;
++    cam_pos = (br_vector3*)m2->m[3];
++    dt = pTime / 1000.0f;
++
++    // The original code continues from its last camera position, so give it that and not the smoothed
++    // one, unless somebody else has moved the camera (cockpit, other replay cameras)
++    restart = s->restart || !s->valid || s->camera != gCamera || s->car != c || pTime == 0 || pTime > 500;
++    if (s->valid && s->camera == gCamera && Vector3AreEqual(cam_pos, (br_vector3*)s->out_matrix.m[3])) {
++        BrVector3Copy(cam_pos, &s->raw_pos);
++    } else {
++        restart = 1;
++    }
++    if (s->valid && !s->restart && s->car == c && !gCountdown) {
++        BrVector3Sub(&tv, &c->pos, &s->car_pos);
++        if (BrVector3Length(&tv) > 1.0f + 2.0f * BrVector3Length(&c->v) / WORLD_SCALE * dt) {
++            // It did not drive there: it was moved, or the replay skipped to another place
++            ForgetSteadyCamera();
++            restart = 1;
++            s->snap_heading = 1;
++            gCamera_mode = -2;
++            gCamera_height = c->pos.v[1];
++        }
++    }
++
++    // Looking around and zooming are the player's own doing: pass them on without delay
++    look = 0.0f;
++    if (!gCamera_reset) {
++        look = SteadyWrapAngle(BrAngleToRadian((br_angle)(gCamera_yaw - gOld_yaw__car)));
++        if (gCamera_sign) {
++            look = -look;
++        }
++        if (fabs(look) > 0.0015f * pTime) {
++            look = 0.0f;
++        }
++    }
++
++    if (!s->valid || s->camera != gCamera) {
++        s->out_matrix = *m2;
++    }
++    NormalPositionExternalCamera(c, pTime);
++
++    s->restart = 0;
++    s->snap_heading = 0;
++    BrVector3Sub(&offset, cam_pos, &c->pos);
++    raw_distance = (br_scalar)BR_LENGTH2(offset.v[0], offset.v[2]);
++    if (!(raw_distance < 1000.0f && fabs(offset.v[1]) < 1000.0f)) {
++        // Keep the last good view on screen and initialise the filter again next frame.
++        *m2 = s->out_matrix;
++        s->valid = 0;
++        return;
++    }
++
++    slow = 1.0f - SteadyStep(STEADY_SLOW_SPEED, STEADY_FAST_SPEED, SteadySpeed(c));
++    if (restart) {
++        s->weight = slow;
++    } else if (slow >= s->weight) {
++        s->weight += (slow - s->weight) * SteadyFactor(dt, STEADY_ATTACK_TAU);
++    } else if (s->fast_age >= STEADY_MAX_FAST_TIME
++        || (s->contact_age >= STEADY_CONTACT_TIME && c->car_master_actor->t.t.mat.m[1][1] >= STEADY_TILTED)) {
++        s->weight += (slow - s->weight) * SteadyFactor(dt, STEADY_RELEASE_TAU);
++    }
++    raw_yaw = SteadyRawYaw(c, &offset, raw_distance);
++    BrVector3Copy(&s->raw_pos, cam_pos);
++
++    if (restart || gCountdown || gCar_flying) {
++        // Original camera. Keep track of it so that the smoothing can start from here.
++        if (restart) {
++            s->yaw_rate = 0.0f;
++        } else {
++            raw_rate = SteadyWrapAngle(raw_yaw - s->raw_yaw - look) / dt;
++            raw_rate = CONSTRAIN_BETWEEN(-6.0f, 6.0f, raw_rate);
++            s->yaw_rate += (raw_rate - s->yaw_rate) * SteadyFactor(dt, 0.05f);
++        }
++        BrVector3Copy(&s->pivot, &c->pos);
++        BrVector3InvScale(&s->velocity, &c->v, WORLD_SCALE);
++        s->velocity.v[1] = 0.0f;
++        s->distance = raw_distance;
++        s->height = offset.v[1];
++        s->yaw = raw_yaw;
++        s->pull_out_delay = 0.0f;
++    } else {
++        // The point to look at. Just filtering the car's position would leave it behind by a distance
++        // that grows with the speed. So move along at the car's average velocity, and filter only what
++        // differs from that.
++        SteadyMoveAlong(c, dt);
++        BrVector3Sub(&tv, &c->pos, &s->pivot);
++        lag = BrVector3Length(&tv) / STEADY_PIVOT_SLACK;
++        lag = 1.0f + lag * lag;
++        f = SteadyFactor(dt, SteadyMix(STEADY_PIVOT_TAU) / lag);
++        s->pivot.v[0] += tv.v[0] * f;
++        s->pivot.v[2] += tv.v[2] * f;
++        s->pivot.v[1] += tv.v[1] * SteadyFactor(dt, SteadyMix(STEADY_RISE_TAU) / lag);
++
++        // Zooming acts at once, unless a wall keeps the original camera where it is
++        if (!gCamera_has_collided) {
++            s->height += gCamera_zoom * gCamera_zoom - s->zoom * s->zoom;
++            s->distance += (br_scalar)(sqrt(gCamera_zoom) - sqrt(s->zoom));
++            s->distance = MAX(s->distance, 0.0f);
++        }
++
++        // Distance: come in quickly, but take your time going out again, so that something that keeps
++        // getting in the way does not make the camera pump in and out
++        s->pull_out_delay = MAX(s->pull_out_delay - pTime, 0.0f);
++        normal_distance = (br_scalar)sqrt(gCamera_zoom) + 4.0f / WORLD_SCALE;
++        if (raw_distance < 0.9f * normal_distance && raw_distance < s->distance + 0.02f) {
++            s->pull_out_delay = SteadyMix(STEADY_PULL_OUT_DELAY);
++        }
++        if (raw_distance < s->distance) {
++            s->distance += (raw_distance - s->distance) * SteadyFactor(dt, SteadyMix(STEADY_PULL_IN_TAU));
++        } else if (s->pull_out_delay <= 0.0f) {
++            f = raw_distance > 1.1f * normal_distance ? SteadyMix(STEADY_PUSHED_OUT_TAU) : SteadyMix(STEADY_PULL_OUT_TAU);
++            s->distance += (raw_distance - s->distance) * SteadyFactor(dt, f);
++        }
++
++        // Camera height above it. When driving, stay on the line from the car to the original camera while
++        // moving out again, so that the view does not tilt.
++        f = SteadyMix(MIN(s->distance / MAX(raw_distance, 0.001f), 1.0f), 1.0f) * offset.v[1];
++        s->height += (f - s->height) * SteadyFactor(dt, SteadyMix(STEADY_HEIGHT_TAU));
++
++        // Angle: critically damped spring, stiffer in long tight bends so that it keeps up
++        temp = SteadyWrapAngle(s->yaw + look - raw_yaw);
++        lag = MIN((br_scalar)fabs(temp) / STEADY_YAW_SLACK, 1.0f);
++        omega = (1.0f + (1.0f - s->weight) * lag * lag) / SteadyMix(STEADY_YAW_TAU);
++        f = (s->yaw_rate + omega * temp) * dt;
++        s->yaw = SteadyWrapAngle(raw_yaw + (temp + f) * (br_scalar)exp(-omega * dt));
++        s->yaw_rate = (s->yaw_rate - omega * f) * (br_scalar)exp(-omega * dt);
++
++        BrVector3Set(&offset, s->distance * (br_scalar)sin(s->yaw), s->height, s->distance * (br_scalar)cos(s->yaw));
++        BrVector3Add(cam_pos, &s->pivot, &offset);
++        KeepSteadyCameraClear(c, &s->raw_pos, cam_pos);
++
++        // Carry on from where the walls let it be
++        BrVector3Sub(&tv, cam_pos, &s->pivot);
++        if (Vector3DistanceSquared(&tv, &offset) > 0.000001f) {
++            s->distance = (br_scalar)BR_LENGTH2(tv.v[0], tv.v[2]);
++            s->height = tv.v[1];
++            s->pull_out_delay = SteadyMix(STEADY_PULL_OUT_DELAY);
++            if (s->distance > 0.15f) {
++                s->yaw = (br_scalar)atan2(tv.v[0], tv.v[2]);
++            }
++        }
++        PointSteadyCamera(m2, &s->pivot, s->yaw);
++    }
++
++    s->out_matrix = *m2;
++    BrVector3Copy(&s->car_pos, &c->pos);
++    s->raw_yaw = raw_yaw;
++    s->zoom = gCamera_zoom;
++    s->car = c;
++    s->camera = gCamera;
++    s->valid = 1;
++}
++
+ // IDA: void __usercall NormalPositionExternalCamera(tCar_spec *c@<EAX>, tU32 pTime@<EDX>)
+ // FUNCTION: CARM95 0x00489553
+ void NormalPositionExternalCamera(tCar_spec* c, tU32 pTime) {
+@@ -5402,6 +5970,7 @@ void NormalPositionExternalCamera(tCar_spec* c, tU32 pTime) {
+     int swoop;
+     int manual_swing;
+     int manual_zoom;
++    int keep_trailing;
+     br_vector3 old_camera_pos;
+ 
+     m2 = &gCamera->t.t.mat;
+@@ -5416,11 +5985,16 @@ void NormalPositionExternalCamera(tCar_spec* c, tU32 pTime) {
+             gCamera_yaw = 0;
+             manual_swing = 1;
+         }
+-        if (fabs(c->speedo_speed) > 0.0006 && gCamera_mode > 0) {
++        keep_trailing = 0;
++        if (harness_game_config.smooth_camera) {
++            UpdateSteadyCamera(c, pTime);
++            keep_trailing = !gCountdown && WantTrailingCamera(c);
++        }
++        if (fabs(c->speedo_speed) > 0.0006 && gCamera_mode > 0 && !keep_trailing) {
+             gCamera_mode = -1;
+             gCamera_sign = BrVector3Dot((br_vector3*)m1->m[2], &c->direction) > 0.0f;
+         }
+-        if (c->frame_collision_flag && gCamera_mode != -2) {
++        if ((c->frame_collision_flag || keep_trailing) && gCamera_mode != -2) {
+             gCamera_mode = 1;
+         }
+         if (gCar_flying || gCamera_reset || gCamera_mode == -2) {
+@@ -5441,7 +6015,9 @@ void NormalPositionExternalCamera(tCar_spec* c, tU32 pTime) {
+             BrVector3Copy(&gView_direction, &vn);
+         }
+         if (gCamera_mode == 1) {
+-            if (manual_swing || manual_zoom) {
++            // Local patch (SmoothCamera): manual_zoom is only ever 0 at a zoom of exactly 1 or 2 (gOld_zoom
++            // is an integer). Do the same there as at any other zoom.
++            if (manual_swing || manual_zoom || harness_game_config.smooth_camera) {
+                 BrVector3Copy(&old_camera_pos, &gCamera_pos_before_collide);
+             }
+             BrVector3Sub(&tv, &c->pos, &old_camera_pos);
+@@ -5456,7 +6032,11 @@ void NormalPositionExternalCamera(tCar_spec* c, tU32 pTime) {
+             BrVector3Accumulate(&tv, &vn);
+             ts2 = BrVector3Length(&tv);
+             ts = (ts2 + 1.0f) * ((float)pTime / 1000.0f);
+-            ts /= ts2;
++            if (harness_game_config.smooth_camera && ts2 == 0.0f) {
++                ts = 1.0f;
++            } else {
++                ts /= ts2;
++            }
+             if (ts < 1.0f && BrVector3Dot(&tv, &vn) > 0.0f) {
+                 BrVector3Scale(&tv, &tv, (ts - 1.f));
+                 BrVector3Accumulate(&vn, &tv);
+@@ -5546,6 +6126,8 @@ void SwingCamera(tCar_spec* c, br_matrix34* m1, br_matrix34* m2, br_vector3* vn,
+     br_scalar sin_dtheta;
+     br_scalar cos_dtheta;
+     br_scalar sign;
++    br_scalar slack;
++    int turned_round;
+     int manual_swing;
+     // GLOBAL: CARM95 0x514e88
+     static br_angle omega = 0;
+@@ -5565,6 +6147,11 @@ void SwingCamera(tCar_spec* c, br_matrix34* m1, br_matrix34* m2, br_vector3* vn,
+     sign = BrVector3Dot(vn, &old_vn);
+ 
+     BrVector3Copy(&old_vn, vn);
++    if (gSteady_camera.snap_heading) {
++        gCamera_sign = ts < 0.0f;
++        elapsed_time = -1;
++        omega = 0;
++    }
+     if ((ts < 0.0f) != gCamera_sign) {
+         if (sign > 0.0f && elapsed_time < 0) {
+             gCamera_sign = gCamera_sign == 0;
+@@ -5618,11 +6205,28 @@ void SwingCamera(tCar_spec* c, br_matrix34* m1, br_matrix34* m2, br_vector3* vn,
+     sin_dtheta = gView_direction.v[2] * vn->v[0] - gView_direction.v[0] * vn->v[2];
+     cos_dtheta = (double)(vn->v[0] * gView_direction.v[0]) + vn->v[2] * gView_direction.v[2];
+ 
++    // Local patch (SmoothCamera): the original let 0.1 (5.7 degrees) through in every frame, however
++    // short, and did not limit turns of more than 90 degrees at all. Allow the same turn per 40 ms (25
++    // frames per second) at any frame rate, and limit the big turns too.
++    slack = 0.1f;
++    turned_round = 0;
++    if (harness_game_config.smooth_camera) {
++        if (gSteady_camera.snap_heading) {
++            return;
++        }
++        if (pTime < 40) {
++            slack = slack * pTime / 40.0f;
++        }
++        turned_round = cos_dtheta <= 0.0f;
++    }
+     if (omega || gCamera_reset || (c->speed < 0.0001f && !manual_swing) || gCamera_mode == -1
+-        || (cos_dtheta > 0.0f && !manual_swing
+-            && (ts = (br_scalar)sin(BrAngleToRadian(BrRadianToAngle(BrVector3Length(&c->omega) * pTime / 1000.0f))) + 0.1f, 1)
+-            && fabs(sin_dtheta) > ts)) {
++        || ((cos_dtheta > 0.0f || turned_round) && !manual_swing
++            && (ts = (br_scalar)sin(BrAngleToRadian(BrRadianToAngle(BrVector3Length(&c->omega) * pTime / 1000.0f))) + slack, 1)
++            && (fabs(sin_dtheta) > ts || turned_round))) {
+         if (!gCar_flying) {
++            if (harness_game_config.smooth_camera && ts > 1.0f) {
++                ts = 1.0f; // asin
++            }
+             alpha = BrRadianToAngle(asin(ts));
+             if (omega < alpha) {
+                 omega = alpha;
+@@ -5749,6 +6353,7 @@ int CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br_vector3* old_cam
+     br_scalar sb;
+     br_scalar sc;
+     tFace_ref face_list[3];
++    int slide_down;
+ 
+ #ifdef DETHRACE_FIX_BUGS
+     ts2 = 0.f;
+@@ -5765,7 +6370,9 @@ int CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br_vector3* old_cam
+             if (BrVector3Dot(&vn, &b) > 0.0f) {
+                 BrVector3Negate(&vn, &vn);
+             }
+-            if (gCamera_mode == 1 && !manual_move) {
++            // Local patch (SmoothCamera): do not wait at the old position. The trailing camera stays on for
++            // longer than in the original, so the car would drive away from it.
++            if (gCamera_mode == 1 && !manual_move && !harness_game_config.smooth_camera) {
+                 BrVector3Sub(&tv, car_pos, old_camera_pos);
+                 FindFace(old_camera_pos, &tv, &tv2, &ts, &material);
+                 if (ts > 1.0f) {
+@@ -5781,7 +6388,11 @@ int CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br_vector3* old_cam
+             if (gMin_camera_car_distance > l && i == 0 && vn.v[1] > -0.7) {
+                 BrVector3Scale(&tv, &vn, -vn.v[1]);
+                 tv.v[1] += 1.f;
+-                if (gProgram_state.current_car.car_master_actor->t.t.mat.m[1][1] < 0.f) {
++                slide_down = gProgram_state.current_car.car_master_actor->t.t.mat.m[1][1] < 0.f;
++                if (harness_game_config.smooth_camera && old_camera_pos != NULL) {
++                    slide_down = gSteady_camera.slide_down; // chase camera only
++                }
++                if (slide_down) {
+                     BrVector3Negate(&tv, &tv);
+                 }
+                 sa = BrVector3LengthSquared(&tv);
+@@ -5930,6 +6541,7 @@ void InitialiseExternalCamera(void) {
+     gMin_camera_car_distance = 0.6f;
+     gCamera_frozen = 0;
+     gCamera_mode = -2;
++    ForgetSteadyCamera();
+     if (gCountdown && (gNet_mode == eNet_mode_none || gCurrent_net_game->options.grid_start) && gCountdown > 4) {
+         gCamera_height = gCamera_height + 10.0f;
+     }
+diff --git a/src/DETHRACE/common/car.h b/src/DETHRACE/common/car.h
+index 4689479..dcf2b19 100644
+--- a/src/DETHRACE/common/car.h
++++ b/src/DETHRACE/common/car.h
+@@ -305,6 +305,8 @@ void SaveCameraPosition(int i);
+ 
+ void RestoreCameraPosition(int i);
+ 
++void SmoothExternalCamera(tCar_spec* c, tU32 pTime);
++
+ void NormalPositionExternalCamera(tCar_spec* c, tU32 pTime);
+ 
+ void MoveWithWheels(tCar_spec* c, br_vector3* vn, int manual_swing);
 diff --git a/src/DETHRACE/common/cutscene.c b/src/DETHRACE/common/cutscene.c
 index 811eccb..ba454dd 100644
 --- a/src/DETHRACE/common/cutscene.c
@@ -76,7 +802,7 @@ index 811eccb..ba454dd 100644
                  } while (!fuck_off && SmackWait(smk));
                  if (fuck_off) {
 diff --git a/src/DETHRACE/common/graphics.c b/src/DETHRACE/common/graphics.c
-index 769fbfb..0cc91bb 100644
+index 769fbfb..272ec94 100644
 --- a/src/DETHRACE/common/graphics.c
 +++ b/src/DETHRACE/common/graphics.c
 @@ -13,6 +13,7 @@
@@ -108,7 +834,20 @@ index 769fbfb..0cc91bb 100644
  
  // GLOBAL: CARM95 0x0054b300
  br_pixelmap* gCursors[8];
-@@ -1807,7 +1811,7 @@ void RenderShadows(br_actor* pWorld, tTrack_spec* pTrack_spec, br_actor* pCamera
+@@ -1135,6 +1139,12 @@ void CalculateWobblitude(tU32 pThe_time) {
+     } else if (gScreen_wobble_y < -gCurrent_graf_data->cock_margin_y) {
+         gScreen_wobble_y = -gCurrent_graf_data->cock_margin_y;
+     }
++    // Local patch (SmoothCamera): impacts don't shake the cockpit. The head-turn slide sets the
++    // wobble itself (ChangingView, see the return above) and stays.
++    if (harness_game_config.smooth_camera) {
++        gScreen_wobble_x = 0;
++        gScreen_wobble_y = 0;
++    }
+     PipeSingleScreenShake(gScreen_wobble_x, gScreen_wobble_y);
+ }
+ 
+@@ -1807,7 +1817,7 @@ void RenderShadows(br_actor* pWorld, tTrack_spec* pTrack_spec, br_actor* pCamera
                  if (!gAction_replay_mode) {
                      BrVector3Sub(&camera_to_car, (br_vector3*)gCamera_to_world.m[3], &the_car->car_master_actor->t.t.translate.t);
                      distance_factor = BrVector3LengthSquared(&camera_to_car);
@@ -117,45 +856,214 @@ index 769fbfb..0cc91bb 100644
                          continue;
                      }
                  }
-@@ -1893,6 +1897,8 @@ int ConditionallyFillWithSky(br_pixelmap* pPixelmap) {
+@@ -1885,14 +1895,51 @@ int ConditionallyFillWithSky(br_pixelmap* pPixelmap) {
+ 
+ #ifdef DETHRACE_3DFX_PATCH
+     // Added by dethrace to ensure the pixel writes are flushed before 3d geometry
+-    BrPixelmapFlush(pPixelmap);
++    // Local patch: was pPixelmap, but only the back screen itself can be flushed, not a part of it
++    BrPixelmapFlush(gBack_screen);
+ #endif
+     return 1;
+ }
+ 
++// Local patch: widescreen. True when the main view spans the whole 640-pixel width, so that the
++// 3dfx renderer draws it across the whole (wider) window. 10 of the 17 hi-res cockpits have a
++// view that is only 638 pixels wide; they count too.
++int IsMainViewWidescreen(void) {
++    return harness_game_config.opengl_3dfx_mode && harness_widescreen_factor > 1.0f
++        && gRender_screen->width >= gBack_screen->width - 2;
++}
++
++// Local patch: draw distance of the main view. A clear track is drawn twice as far as the largest
++// view distance setting if the 3dfx renderer has at least a 24-bit depth buffer. Fog, darkness,
++// underwater and tunnel views, shorter or custom view distances and tracks with their own
++// multiplier are left alone. The value only goes into the camera while the view is drawn:
++// gCamera_yon, and what follows it (opponents, pedestrians, mirror, OPTIONS.TXT), is unchanged.
++static br_scalar MainViewYon(br_scalar pYon) {
++#ifdef DETHRACE_3DFX_PATCH
++    if (gBlitting_is_slow && harness_gl_depth_bits >= 24
++        && gProgram_state.current_depth_effect.type == eDepth_effect_none
++        && (gLast_camera_special_volume == NULL || gLast_camera_special_volume->sky_col < 0)
++        && fabsf(gCamera_yon - 50.0f) < 0.01f && fabsf(gYon_multiplier - 1.0f) < 0.01f) {
++        return 100.0f;
++    }
++#endif
++    return pYon;
++}
++
  // IDA: void __usercall RenderAFrame(int pDepth_mask_on@<EAX>)
  // FUNCTION: CARM95 0x004b59ce
  void RenderAFrame(int pDepth_mask_on) {
 +    float widescreen_factor;
 +    br_scalar original_aspect;
++    br_scalar original_yon;
++    int original_base_x;
++    int original_width;
++    int original_origin_x;
++    int mirror_at_right;
++    int mirror_y_shift;
++    int original_mirror_width;
++    int original_mirror_origin_x;
++    br_scalar original_mirror_aspect;
      int cat;
      int i;
      int car_count;
-@@ -2072,6 +2078,18 @@ void RenderAFrame(int pDepth_mask_on) {
+@@ -1935,6 +1982,20 @@ void RenderAFrame(int pDepth_mask_on) {
+     old_pixels = gRender_screen->pixels;
+     cockpit_on = gProgram_state.cockpit_on && gProgram_state.cockpit_image_index >= 0 && !gMap_mode;
+     gMirror_on__graphics = gProgram_state.mirror_on && cockpit_on && gProgram_state.which_view == eView_forward;
++
++    // Local patch: widescreen. The camera sees correspondingly more at the sides (vertical field of
++    // view unchanged), see the main pass below. HUD and menus stay 4:3 in the middle.
++    widescreen_factor = 1.0f;
++    original_base_x = gRender_screen->base_x;
++    original_width = gRender_screen->width;
++    original_origin_x = gRender_screen->origin_x;
++    if (IsMainViewWidescreen()) {
++        widescreen_factor = harness_widescreen_factor;
++    }
++    // Local patch: the rear-view mirror goes to the right edge of a wide window
++    mirror_at_right = widescreen_factor > 1.0f && cockpit_on && gProgram_state.which_view == eView_forward
++        && gProgram_state.cockpit_image_index == 0 && gCut_out_mirror.frame != NULL;
++    mirror_y_shift = 0;
+     if (gMap_mode) {
+         real_origin_x = gBack_screen->origin_x;
+         real_origin_y = gBack_screen->origin_y;
+@@ -2013,7 +2074,10 @@ void RenderAFrame(int pDepth_mask_on) {
+         gCamera->t.t.translate.t.v[0] -= gScreen_wobble_x * 1.5f / (float)gRender_screen->width / WORLD_SCALE;
+         gCamera->t.t.translate.t.v[1] += gScreen_wobble_y * 1.5f / (float)gRender_screen->width / WORLD_SCALE;
+     }
+-    gRender_screen->pixels = (char*)gRender_screen->pixels + x_shift + y_shift * gRender_screen->row_bytes;
++    // The GL viewport uses base_x/base_y. Its CPU sky fill needs the unshifted back buffer.
++    if (!harness_game_config.opengl_3dfx_mode) {
++        gRender_screen->pixels = (char*)gRender_screen->pixels + x_shift + y_shift * gRender_screen->row_bytes;
++    }
+     CalculateConcussion(the_time);
+     BrPixelmapRectangleFill(gDepth_buffer, 0, 0, gRender_screen->width, gRender_screen->height, 0xFFFFFFFF);
+     if (gRender_indent && !gMap_mode) {
+@@ -2050,7 +2114,7 @@ void RenderAFrame(int pDepth_mask_on) {
+     DoSpecialCameraEffect(gCamera, &gCamera_to_world);
+ 
+ #ifdef DETHRACE_3DFX_PATCH
+-    if (!ConditionallyFillWithSky(gRender_screen->width == gBack_screen->width ? gBack_screen : gRender_screen)
++    if (!ConditionallyFillWithSky(widescreen_factor > 1.0f || gRender_screen->width == gBack_screen->width ? gBack_screen : gRender_screen)
+ #else
+     if (!ConditionallyFillWithSky(gRender_screen)
+ #endif
+@@ -2072,6 +2136,19 @@ void RenderAFrame(int pDepth_mask_on) {
      PDUnlockRealBackScreen(1);
  #endif
  
-+    // Local patch: widescreen. When the main view spans the whole 640-pixel width, the 3dfx
-+    // renderer draws it across the whole (wider) window and the camera sees correspondingly more
-+    // at the sides (vertical field of view unchanged). HUD and menus stay 4:3 in the middle.
-+    widescreen_factor = 1.0f;
-+    if (harness_game_config.opengl_3dfx_mode && harness_widescreen_factor > 1.0f
-+        && gRender_screen->width == gBack_screen->width) {
-+        widescreen_factor = harness_widescreen_factor;
++    // Use the full width only for the 3D pass. Cockpit wobble and shear use the original width.
++    if (widescreen_factor > 1.0f) {
++        gRender_screen->base_x = 0;
++        gRender_screen->width = gBack_screen->width;
++        gRender_screen->origin_x = gRender_screen->width / 2;
 +    }
 +    original_aspect = ((br_camera*)gCamera->type_data)->aspect;
-+    ((br_camera*)gCamera->type_data)->aspect = original_aspect * widescreen_factor;
++    ((br_camera*)gCamera->type_data)->aspect = original_aspect * (gRender_screen->width / (float)original_width * widescreen_factor);
 +    gGLRend_widescreen_factor = widescreen_factor;
++    // Local patch: longer draw distance, including the sky, which is built just inside it
++    original_yon = ((br_camera*)gCamera->type_data)->yon_z;
++    ((br_camera*)gCamera->type_data)->yon_z = MainViewYon(original_yon);
 +
  #if !defined(DETHRACE_FIX_BUGS)
      // in map mode, the scene is rendered 3 times. We have no idea why.
      for (i = 0; i < (gMap_mode ? 3 : 1); i++)
-@@ -2096,6 +2114,8 @@ void RenderAFrame(int pDepth_mask_on) {
+@@ -2096,6 +2173,12 @@ void RenderAFrame(int pDepth_mask_on) {
          RenderProximityRays(gRender_screen, gDepth_buffer, gCamera, &gCamera_to_world, gFrame_period);
          BrZbSceneRenderEnd();
      }
 +    gGLRend_widescreen_factor = 1.0f;
 +    ((br_camera*)gCamera->type_data)->aspect = original_aspect;
++    ((br_camera*)gCamera->type_data)->yon_z = original_yon;
++    gRender_screen->base_x = original_base_x;
++    gRender_screen->width = original_width;
++    gRender_screen->origin_x = original_origin_x;
  #ifdef DETHRACE_3DFX_PATCH
      PDLockRealBackScreen(1);
  #endif
+@@ -2111,12 +2194,32 @@ void RenderAFrame(int pDepth_mask_on) {
+             gScreen_wobble_x,
+             -gCurrent_graf_data->cock_margin_y,
+             gScreen_wobble_y,
+-            gProgram_state.current_car.cockpit_images[gProgram_state.cockpit_image_index],
++            mirror_at_right ? gCut_out_mirror.cockpit_image : gProgram_state.current_car.cockpit_images[gProgram_state.cockpit_image_index],
+             0,
+             0,
+             gCurrent_graf_data->total_cock_width,
+             gCurrent_graf_data->total_cock_height);
+     }
++    if (mirror_at_right) {
++        // Local patch: finish the centred cockpit, then put the painted mirror flush with the right
++        // edge of the window. It only follows the vertical part of the cockpit wobble, so that it
++        // never leaves the edge. The live picture goes on top below, unless the mirror is off.
++        PDUnlockRealBackScreen(1);
++        BrPixelmapFlush(gBack_screen);
++        PDSetViewportAlignment(eViewport_right);
++        PDLockRealBackScreen(1);
++        // GL treats base_y == 0 as a bottom-aligned viewport. Keep frame and glass together.
++        mirror_y_shift = MAX(gScreen_wobble_y, 1 - gProgram_state.current_car.mirror_top);
++        DRPixelmapRectangleMaskedCopy(
++            gBack_screen,
++            gBack_screen->width - gCut_out_mirror.frame->width,
++            gCut_out_mirror.top - gCurrent_graf_data->cock_margin_y + mirror_y_shift,
++            gCut_out_mirror.frame,
++            0,
++            0,
++            gCut_out_mirror.frame->width,
++            gCut_out_mirror.frame->height);
++    }
+ #endif
+ 
+     if (gMirror_on__graphics) {
+@@ -2133,6 +2236,19 @@ void RenderAFrame(int pDepth_mask_on) {
+         gRearview_screen->base_y = gScreen_wobble_y + gProgram_state.current_car.mirror_top;
+ #endif
+ 
++        original_mirror_width = gRearview_screen->width;
++        original_mirror_origin_x = gRearview_screen->origin_x;
++        original_mirror_aspect = ((br_camera*)gRearview_camera->type_data)->aspect;
++        if (mirror_at_right) {
++            // Local patch: fill the whole glass, also the part that is off the 4:3 screen
++            gRearview_screen->width = gCut_out_mirror.glass_right - gCurrent_graf_data->cock_margin_x
++                - gProgram_state.current_car.mirror_left;
++            gRearview_screen->origin_x = gRearview_screen->width / 2;
++            gRearview_screen->base_x = gBack_screen->width - (gCut_out_mirror.right - gCut_out_mirror.glass_right)
++                - gRearview_screen->width;
++            gRearview_screen->base_y = gProgram_state.current_car.mirror_top + mirror_y_shift;
++            ((br_camera*)gRearview_camera->type_data)->aspect = gRearview_screen->width / (float)gRearview_screen->height;
++        }
+ #endif
+         BrPixelmapFill(gRearview_depth_buffer, 0xFFFFFFFF);
+         gRendering_mirror = 1;
+@@ -2168,11 +2284,23 @@ void RenderAFrame(int pDepth_mask_on) {
+ #endif
+         BrZbSceneRenderEnd();
+ #ifdef DETHRACE_3DFX_PATCH
++        gRearview_screen->width = original_mirror_width;
++        gRearview_screen->origin_x = original_mirror_origin_x;
++        ((br_camera*)gRearview_camera->type_data)->aspect = original_mirror_aspect;
+         PDLockRealBackScreen(1);
+ #endif
+         gRearview_camera->t.t.mat = old_mirror_cam_matrix;
+         gRendering_mirror = 0;
+     }
++#ifdef DETHRACE_3DFX_PATCH
++    if (mirror_at_right) {
++        // Local patch: back to the centred HUD
++        PDUnlockRealBackScreen(1);
++        BrPixelmapFlush(gBack_screen);
++        PDSetViewportAlignment(eViewport_centre);
++        PDLockRealBackScreen(1);
++    }
++#endif
+     if (!gMap_mode) {
+ #if !defined(DETHRACE_3DFX_PATCH)
+         if (cockpit_on) {
 diff --git a/src/DETHRACE/common/graphics.h b/src/DETHRACE/common/graphics.h
-index 5f37520..75d9284 100644
+index 5f37520..06e4591 100644
 --- a/src/DETHRACE/common/graphics.h
 +++ b/src/DETHRACE/common/graphics.h
 @@ -36,12 +36,12 @@ extern int gMap_colours[4];
@@ -173,6 +1081,15 @@ index 5f37520..75d9284 100644
  extern br_pixelmap* gCursors[8];
  extern br_pixelmap* gCursor_giblet_images[18];
  extern br_pixelmap* gEval_1;
+@@ -184,6 +184,8 @@ void FlashyMapCheckpoint(int pIndex, tU32 pTime);
+ 
+ int ConditionallyFillWithSky(br_pixelmap* pPixelmap);
+ 
++int IsMainViewWidescreen(void);
++
+ void RenderAFrame(int pDepth_mask_on);
+ 
+ void InitPaletteAnimate(void);
 diff --git a/src/DETHRACE/common/intrface.c b/src/DETHRACE/common/intrface.c
 index 59b7e7a..bff3fd1 100644
 --- a/src/DETHRACE/common/intrface.c
@@ -224,6 +1141,235 @@ index 59b7e7a..bff3fd1 100644
              the_key = -1;
              if (pSpec->move_down_delta[gCurrent_mode] != 0) {
                  gCurrent_choice += pSpec->move_down_delta[gCurrent_mode];
+diff --git a/src/DETHRACE/common/loading.c b/src/DETHRACE/common/loading.c
+index 00d3859..469f97a 100644
+--- a/src/DETHRACE/common/loading.c
++++ b/src/DETHRACE/common/loading.c
+@@ -974,6 +974,9 @@ tS8* ConvertPixTo16BitStripMap(br_pixelmap* pBr_map) {
+     strip_image = BrMemAllocate(current_size, kMem_strip_image_perm);
+     memcpy(strip_image, temp_strip_image, current_size);
+     BrMemFree(temp_strip_image);
++#ifdef DETHRACE_FIX_BUGS
++    BrMemFree(new_line);
++#endif
+     return (tS8*)strip_image;
+ }
+ 
+@@ -1060,6 +1063,117 @@ tS8* ConvertPixToStripMap(br_pixelmap* pThe_br_map) {
+     return (tS8*)temp_strip_image;
+ }
+ 
++// Local patch: where the rear-view mirror is in the hi-res forward cockpit pictures (700x528).
++// Right and bottom are the first column and row after it.
++typedef struct tMirror_spec {
++    char* cockpit;
++    int left; // the painted mirror with its frame, without parts of the car around it
++    int top;
++    int right;
++    int bottom;
++    int glass_right; // right edge of the painted glass
++    int fill_left;   // the car is filled in from here (to right, bottom): the frame plus what holds it
++    int fill_top;
++} tMirror_spec;
++
++static const tMirror_spec gMirror_specs[] = {
++    { "CKPT80F.PIX", 503, 63, 700, 154, 700, 503, 63 }, // Eagle and most Splat Pack cars
++    { "CKPT81F.PIX", 462, 0, 700, 114, 688, 462, 0 },   // Annie
++    { "CKPT82F.PIX", 494, 0, 700, 109, 688, 494, 0 },   // Screwie
++    { "CKPT83F.PIX", 386, 40, 605, 140, 573, 386, 40 }, // Buster
++    { "CKPT84F.PIX", 505, 0, 672, 122, 672, 505, 0 },   // Big APC
++    { "CKPT85F.PIX", 543, 43, 672, 116, 672, 543, 37 }, // Otis
++    { "CKPT86F.PIX", 545, 42, 672, 115, 672, 545, 42 }, // Pitbull
++    { "CKPT87F.PIX", 386, 42, 604, 140, 574, 386, 42 }, // Vlad
++    { "CKPT88F.PIX", 522, 64, 697, 140, 677, 522, 42 }, // Tassle
++    { "CKPT89F.PIX", 546, 44, 672, 116, 672, 546, 37 }, // Ivan
++    { "CKPT8AF.PIX", 446, 33, 613, 102, 606, 446, 33 }, // Dump
++    { "CKPT90F.PIX", 508, 0, 672, 124, 672, 508, 0 },   // Semi
++    { "CKPT91F.PIX", 389, 40, 606, 140, 573, 368, 40 }, // Doozer
++    { "CKPT92F.PIX", 543, 43, 672, 116, 672, 543, 37 }, // Monster
++    { "CKPT93F.PIX", 524, 64, 691, 138, 677, 524, 41 }, // Pork
++    { "CKPT94F.PIX", 543, 43, 672, 116, 672, 543, 37 }, // Muscle
++    { "CKPT95F.PIX", 473, 0, 700, 114, 688, 473, 0 },   // New Annie
++};
++
++tCut_out_mirror gCut_out_mirror;
++
++// Local patch: widescreen. Keeps a copy of the painted mirror and a cockpit without it.
++// Changes pCockpit. Does nothing for a cockpit that is not in the list (mods, lo-res).
++void CutOutMirror(char* pName, br_pixelmap* pCockpit) {
++    const tMirror_spec* spec;
++    tU8* row;
++    tU8* below;
++    tU8 pillar_colour;
++    int i;
++    int x;
++    int y;
++
++    DisposeCutOutMirror();
++    spec = NULL;
++    for (i = 0; i < COUNT_OF(gMirror_specs); i++) {
++        if (strcasecmp(pName, gMirror_specs[i].cockpit) == 0) {
++            spec = &gMirror_specs[i];
++            break;
++        }
++    }
++    if (spec == NULL || pCockpit->type != BR_PMT_INDEX_8 || pCockpit->width != 700 || pCockpit->height != 528) {
++        return;
++    }
++
++    gCut_out_mirror.frame = DRPixelmapAllocate(BR_PMT_INDEX_8, spec->right - spec->left, spec->bottom - spec->top, NULL, 0);
++    for (y = spec->top; y < spec->bottom; y++) {
++        memcpy((tU8*)gCut_out_mirror.frame->pixels + (y - spec->top) * gCut_out_mirror.frame->row_bytes,
++            (tU8*)pCockpit->pixels + y * pCockpit->row_bytes + spec->left,
++            spec->right - spec->left);
++    }
++
++    // Continue what is left of the mirror (roof beam, or nothing) to the right. Repeating the last
++    // 4 pixels keeps the 4x4 dither pattern of the art going; one pixel would give visible stripes.
++    for (y = spec->fill_top; y < spec->bottom; y++) {
++        row = (tU8*)pCockpit->pixels + y * pCockpit->row_bytes;
++        for (x = spec->fill_left; x < spec->right; x++) {
++            row[x] = row[spec->fill_left - 1];
++            if (row[x] != 0 && row[x - 4] != 0) {
++                row[x] = row[x - 4];
++            }
++        }
++    }
++    // Continue pillars below the mirror up to the beam, so that they don't float in the air. The
++    // first row of a pillar can be the shadow of the mirror, so repeat the 4 rows after it.
++    below = (tU8*)pCockpit->pixels + spec->bottom * pCockpit->row_bytes;
++    for (x = spec->fill_left; x < spec->right; x++) {
++        pillar_colour = below[x];
++        if (pillar_colour != 0) {
++            for (y = spec->bottom; y >= spec->fill_top; y--) {
++                row = (tU8*)pCockpit->pixels + y * pCockpit->row_bytes;
++                if (row[x] != 0 && y != spec->bottom) {
++                    break;
++                }
++                row[x] = below[x + (1 + ((y - spec->bottom - 1) & 3)) * pCockpit->row_bytes];
++                if (row[x] == 0) {
++                    row[x] = pillar_colour;
++                }
++            }
++        }
++    }
++    gCut_out_mirror.cockpit_image = ConvertPixTo16BitStripMap(pCockpit);
++    gCut_out_mirror.top = spec->top;
++    gCut_out_mirror.right = spec->right;
++    gCut_out_mirror.glass_right = spec->glass_right;
++}
++
++void DisposeCutOutMirror(void) {
++    if (gCut_out_mirror.frame != NULL) {
++        BrPixelmapFree(gCut_out_mirror.frame);
++        gCut_out_mirror.frame = NULL;
++    }
++    if (gCut_out_mirror.cockpit_image != NULL) {
++        BrMemFree(gCut_out_mirror.cockpit_image);
++        gCut_out_mirror.cockpit_image = NULL;
++    }
++}
++
+ // IDA: void __usercall KillWindscreen(br_model *pModel@<EAX>, br_material *pMaterial@<EDX>)
+ // FUNCTION: CARM95 0x0041e4de
+ void KillWindscreen(br_model* pModel, br_material* pMaterial) {
+@@ -1113,6 +1227,7 @@ void DisposeCar(tCar_spec* pCar_spec, int pOwner) {
+                     BrMemFree(pCar_spec->cockpit_images[i]);
+                 }
+             }
++            DisposeCutOutMirror(); // local patch
+             if (pCar_spec->speedo_image[0] != NULL) {
+                 BrPixelmapFree(pCar_spec->speedo_image[0]);
+             }
+@@ -2008,6 +2123,12 @@ void LoadCar(char* pCar_name, tDriver pDriver, tCar_spec* pCar_spec, int pOwner,
+                 {
+                     pCar_spec->cockpit_images[j] = ConvertPixToStripMap(the_image);
+                 }
++#ifdef DETHRACE_3DFX_PATCH
++                // Local patch: widescreen, see CutOutMirror
++                if (j == 0 && gBack_screen->type == BR_PMT_RGB_565 && harness_game_config.widescreen) {
++                    CutOutMirror(str, the_image);
++                }
++#endif
+                 BrPixelmapFree(the_image);
+             } else {
+                 pCar_spec->cockpit_images[j] = NULL;
+@@ -2096,6 +2217,16 @@ void LoadCar(char* pCar_name, tDriver pDriver, tCar_spec* pCar_spec, int pOwner,
+         sscanf(str, "%d", &pCar_spec->mirror_right);
+         str = strtok(NULL, "\t ,/");
+         sscanf(str, "%d", &pCar_spec->mirror_bottom);
++        // Local patch: leave the mirror where it is if this car's mirror doesn't match the picture (mods)
++        if (gCut_out_mirror.frame != NULL
++            && (pCar_spec->mirror_left < gCut_out_mirror.right - gCut_out_mirror.frame->width
++                || pCar_spec->mirror_top < gCut_out_mirror.top
++                || pCar_spec->mirror_right > gCut_out_mirror.glass_right
++                || pCar_spec->mirror_bottom > gCut_out_mirror.top + gCut_out_mirror.frame->height
++                || pCar_spec->mirror_left >= pCar_spec->mirror_right
++                || pCar_spec->mirror_top >= pCar_spec->mirror_bottom)) {
++            DisposeCutOutMirror();
++        }
+         GetALineAndDontArgue(h, s);
+         str = strtok(s, "\t ,/");
+         sscanf(str, "%d", &pCar_spec->prat_left);
+diff --git a/src/DETHRACE/common/loading.h b/src/DETHRACE/common/loading.h
+index d020993..68f8d35 100644
+--- a/src/DETHRACE/common/loading.h
++++ b/src/DETHRACE/common/loading.h
+@@ -26,6 +26,18 @@ extern int gDemo_opponents[5];
+ extern int gDemo_power;
+ extern int gDemo_offensive;
+ 
++// Local patch: the rear-view mirror of the current car, cut out of its forward cockpit picture so
++// that widescreen can draw it at the right edge of the window (see RenderAFrame)
++typedef struct tCut_out_mirror {
++    br_pixelmap* frame;   // the painted mirror with its frame; NULL = mirror can't be moved
++    tS8* cockpit_image;   // the forward cockpit without the mirror
++    int top;              // position of the frame in the cockpit picture
++    int right;
++    int glass_right;      // right edge of the painted glass in the cockpit picture
++} tCut_out_mirror;
++
++extern tCut_out_mirror gCut_out_mirror;
++
+ tU32 ReadU32(FILE* pF);
+ 
+ tU16 ReadU16(FILE* pF);
+@@ -116,6 +128,10 @@ tS8* ConvertPixTo16BitStripMap(br_pixelmap* pBr_map);
+ 
+ tS8* ConvertPixToStripMap(br_pixelmap* pThe_br_map);
+ 
++void CutOutMirror(char* pName, br_pixelmap* pCockpit);
++
++void DisposeCutOutMirror(void);
++
+ void KillWindscreen(br_model* pModel, br_material* pMaterial);
+ 
+ void DropOffDyingPeds(tCar_spec* pCar);
+diff --git a/src/DETHRACE/common/mainloop.c b/src/DETHRACE/common/mainloop.c
+index 795285b..a4ff786 100644
+--- a/src/DETHRACE/common/mainloop.c
++++ b/src/DETHRACE/common/mainloop.c
+@@ -408,6 +408,7 @@ void MungeHeadups(void) {
+ void UpdateFramePeriod(tU32* pCamera_period) {
+     tU32 new_tick_count;
+     tU32 new_camera_tick_count;
++    tU32 min_camera_period;
+     int error;
+     // GLOBAL: CARM95 0x514b10
+     static int last_AR_mode;
+@@ -476,8 +477,10 @@ void UpdateFramePeriod(tU32* pCamera_period) {
+         gFrame_period = 1000;
+         gLast_tick_count = new_tick_count;
+     }
+-    if (*pCamera_period < 10) {
+-        *pCamera_period = 10;
++    // Local patch (SmoothCamera): the 10 ms minimum makes the camera run too fast above 100 fps
++    min_camera_period = harness_game_config.smooth_camera ? 1 : 10;
++    if (*pCamera_period < min_camera_period) {
++        *pCamera_period = min_camera_period;
+     } else if (*pCamera_period > 1000) {
+         *pCamera_period = 1000;
+     }
 diff --git a/src/DETHRACE/common/options.c b/src/DETHRACE/common/options.c
 index c91097c..ed6b990 100644
 --- a/src/DETHRACE/common/options.c
@@ -567,34 +1713,25 @@ index da1d97f..aab0037 100644
      AddDataToSession(pType, &data, sizeof(tPipe_special_data));
  }
 diff --git a/src/DETHRACE/common/pratcam.c b/src/DETHRACE/common/pratcam.c
-index e584f5d..f5c6f69 100644
+index e584f5d..5e188bf 100644
 --- a/src/DETHRACE/common/pratcam.c
 +++ b/src/DETHRACE/common/pratcam.c
-@@ -8,6 +8,7 @@
- #include "globvrpb.h"
- #include "grafdata.h"
- #include "graphics.h"
-+#include "harness/config.h"
- #include "harness/trace.h"
- #include "input.h"
- #include "loading.h"
-@@ -533,7 +534,15 @@ void DoPratcam(tU32 pThe_time) {
+@@ -533,7 +533,14 @@ void DoPratcam(tU32 pThe_time) {
      LetFlicFuckWithPalettes();
  
  #ifdef DETHRACE_3DFX_PATCH
-+    int align_left = gDevious_2d && !right_hand && harness_game_config.opengl_3dfx_mode
-+        && harness_widescreen_factor > 1.0f && gRender_screen->width == gBack_screen->width;
++    int align_left = gDevious_2d && !right_hand && IsMainViewWidescreen();
 +
      PDUnlockRealBackScreen(1);
 +    if (align_left) {
 +        // Finish the centred HUD before moving the viewport for the face and its frame.
 +        BrPixelmapFlush(gBack_screen);
-+        PDSetLeftAlignedViewport(1);
++        PDSetViewportAlignment(eViewport_left);
 +    }
      if (gDevious_2d) {
          gPrat_model->vertices[1].p.v[0] = gProgram_state.current_car.prat_left + offset;
          gPrat_model->vertices[0].p.v[0] = gProgram_state.current_car.prat_left + offset;
-@@ -616,6 +625,15 @@ void DoPratcam(tU32 pThe_time) {
+@@ -616,6 +623,15 @@ void DoPratcam(tU32 pThe_time) {
              the_image->width,
              the_image->height);
      }
@@ -603,7 +1740,7 @@ index e584f5d..f5c6f69 100644
 +        // The frame uses deferred pixel writes. Submit them before restoring the HUD.
 +        PDUnlockRealBackScreen(1);
 +        BrPixelmapFlush(gBack_screen);
-+        PDSetLeftAlignedViewport(0);
++        PDSetViewportAlignment(eViewport_centre);
 +        PDLockRealBackScreen(1);
 +    }
 +#endif
@@ -855,30 +1992,33 @@ index 7af41ae..6e70120 100644
  
  #define PHYSICS_STEP_TIME 40
 diff --git a/src/DETHRACE/pc-all/allsys.c b/src/DETHRACE/pc-all/allsys.c
-index 9085479..13e39d0 100644
+index 9085479..aeaed43 100644
 --- a/src/DETHRACE/pc-all/allsys.c
 +++ b/src/DETHRACE/pc-all/allsys.c
-@@ -74,6 +74,19 @@ int gForce_voodoo_rush_mode;
+@@ -74,6 +74,22 @@ int gForce_voodoo_rush_mode;
  int gForce_voodoo_mode;
  
  br_device_gl_callback_procs gl_callbacks;
 +
-+static int left_aligned_viewport;
++static tViewport_alignment viewport_alignment;
 +
-+void PDSetLeftAlignedViewport(int enabled) {
-+    left_aligned_viewport = enabled;
++void PDSetViewportAlignment(tViewport_alignment alignment) {
++    viewport_alignment = alignment;
 +}
 +
 +static void GetGLViewport(int* x, int* y, float* scale_x, float* scale_y) {
 +    gHarness_platform.GetViewport(x, y, scale_x, scale_y);
-+    if (left_aligned_viewport) {
++    if (viewport_alignment == eViewport_left) {
 +        *x = 0;
++    } else if (viewport_alignment == eViewport_right) {
++        // All of the spare width goes to the left (twice *x can be one pixel short)
++        *x = (int)((harness_widescreen_factor - 1.0f) * gGraf_specs[gGraf_spec_index].phys_width * *scale_x + 0.5f);
 +    }
 +}
  br_device_virtualfb_callback_procs virtualfb_callbacks;
  
  // from win95sys.c
-@@ -407,7 +420,7 @@ void PDAllocateScreenAndBack(void) {
+@@ -407,7 +423,7 @@ void PDAllocateScreenAndBack(void) {
          if (gGraf_spec_index != 0 && !gNo_voodoo) {
              gl_callbacks.get_proc_address = gHarness_platform.GL_GetProcAddress;
              gl_callbacks.swap_buffers = gHarness_platform.Swap;
@@ -887,7 +2027,7 @@ index 9085479..13e39d0 100644
              gHarness_platform.CreateWindow_("Carmageddon", gGraf_specs[gGraf_spec_index].phys_width, gGraf_specs[gGraf_spec_index].phys_height, eWindow_type_opengl);
  
              BrDevBeginVar(&gScreen, "glrend",
-@@ -764,7 +777,9 @@ void PDAllocateActionReplayBuffer(char** pBuffer, tU32* pBuffer_size) {
+@@ -764,7 +780,9 @@ void PDAllocateActionReplayBuffer(char** pBuffer, tU32* pBuffer_size) {
      tU32 required;
  
      // TODO: tidy up
@@ -899,14 +2039,21 @@ index 9085479..13e39d0 100644
          *pBuffer = 0;
          *pBuffer_size = 0;
 diff --git a/src/DETHRACE/pd/sys.h b/src/DETHRACE/pd/sys.h
-index c844dd2..586bcbe 100644
+index c844dd2..194e352 100644
 --- a/src/DETHRACE/pd/sys.h
 +++ b/src/DETHRACE/pd/sys.h
-@@ -83,6 +83,8 @@ int PDInitScreenVars(int pArgc, char** pArgv);
+@@ -83,6 +83,15 @@ int PDInitScreenVars(int pArgc, char** pArgv);
  
  void PDInitScreen(void);
  
-+void PDSetLeftAlignedViewport(int enabled);
++// Local patch: where the 4:3 picture goes in a wider window (3dfx renderer)
++typedef enum tViewport_alignment {
++    eViewport_centre = 0,
++    eViewport_left = 1,
++    eViewport_right = 2
++} tViewport_alignment;
++
++void PDSetViewportAlignment(tViewport_alignment alignment);
 +
  void PDLockRealBackScreen(int lock);
  
@@ -942,7 +2089,7 @@ index 777eb2a..1c4a9d6 100644
  
      // ensure we are not still playing a track
 diff --git a/src/harness/harness.c b/src/harness/harness.c
-index 47dda79..157198c 100644
+index 47dda79..23593b0 100644
 --- a/src/harness/harness.c
 +++ b/src/harness/harness.c
 @@ -13,9 +13,80 @@
@@ -1026,15 +2173,16 @@ index 47dda79..157198c 100644
  extern int gSausage_override;
  extern int gGraf_spec_index;
  
-@@ -55,6 +126,7 @@ tHarness_game_info harness_game_info;
+@@ -55,6 +126,8 @@ tHarness_game_info harness_game_info;
  
  // Configuration options
  tHarness_game_config harness_game_config;
 +float harness_widescreen_factor = 1.0f;
++int harness_gl_depth_bits = 0;
  
  // Platform hooks
  tHarness_platform gHarness_platform;
-@@ -282,6 +354,16 @@ int Harness_Init(int* argc, char* argv[]) {
+@@ -282,6 +355,18 @@ int Harness_Init(int* argc, char* argv[]) {
      harness_game_config.volume_multiplier = 1.0f;
      // start window in windowed mode
      harness_game_config.start_full_screen = 1;
@@ -1048,10 +2196,12 @@ index 47dda79..157198c 100644
 +    harness_game_config.ped_distance = -1.0f;
 +    harness_game_config.msaa_samples = 4;
 +    harness_game_config.widescreen = 1;
++    // local patch: smooth the external camera at all speeds (original: 0)
++    harness_game_config.smooth_camera = 1;
      // Disable gore check emulation
      harness_game_config.gore_check = 0;
      // Disable "Sound Options" menu
-@@ -319,8 +401,9 @@ int Harness_Init(int* argc, char* argv[]) {
+@@ -319,8 +404,9 @@ int Harness_Init(int* argc, char* argv[]) {
      }
  
      if (harness_game_config.opengl_3dfx_mode && !harness_game_info.data_dir_has_3dfx_assets) {
@@ -1063,7 +2213,7 @@ index 47dda79..157198c 100644
      }
  
      return 0;
-@@ -418,6 +501,24 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
+@@ -418,6 +504,27 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
          } else if (strcasecmp(argv[i], "--window") == 0) {
              harness_game_config.start_full_screen = 0;
              consumed = 1;
@@ -1082,13 +2232,16 @@ index 47dda79..157198c 100644
 +        } else if (strstr(argv[i], "--antialiasing=") == argv[i]) {
 +            harness_game_config.msaa_samples = atoi(argv[i] + strlen("--antialiasing="));
 +            consumed = 1;
++        } else if (strstr(argv[i], "--smooth-camera=") == argv[i]) {
++            harness_game_config.smooth_camera = atoi(argv[i] + strlen("--smooth-camera="));
++            consumed = 1;
 +        } else if (strstr(argv[i], "--ped-distance=") == argv[i]) {
 +            harness_game_config.ped_distance = Harness_ParsePedDistance(argv[i] + strlen("--ped-distance="));
 +            consumed = 1;
          } else if (strcasecmp(argv[i], "--gore-check") == 0) {
              harness_game_config.gore_check = 1;
              consumed = 1;
-@@ -468,7 +569,16 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+@@ -468,7 +575,16 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
  
      if (strcmp(section, "Games") == 0) {
          safe_strcpy(harness_game_config.game_dirs[harness_game_config.game_dirs_count].name, name);
@@ -1106,7 +2259,7 @@ index 47dda79..157198c 100644
          harness_game_config.game_dirs_count++;
      }
  
-@@ -484,12 +594,24 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
+@@ -484,12 +600,26 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
          harness_game_config.demo_timeout = i * 1000;
      } else if (MATCH("General", "Windowed")) {
          harness_game_config.start_full_screen = (value[0] == '0');
@@ -1120,6 +2273,8 @@ index 47dda79..157198c 100644
 +        harness_game_config.widescreen = atoi(value);
 +    } else if (MATCH("General", "Antialiasing")) {
 +        harness_game_config.msaa_samples = atoi(value);
++    } else if (MATCH("General", "SmoothCamera")) {
++        harness_game_config.smooth_camera = atoi(value);
      } else if (MATCH("General", "Emulate3DFX")) {
          harness_game_config.opengl_3dfx_mode = (value[0] == '1');
      } else if (MATCH("General", "DefaultGame")) {
@@ -1131,7 +2286,7 @@ index 47dda79..157198c 100644
      } else if (MATCH("General", "Hires")) {
          gGraf_spec_index = (value[0] == '1');
      } else if (MATCH("General", "PhysicsPerFrame")) {
-@@ -541,10 +663,19 @@ int Harness_ProcessIniFile(void) {
+@@ -541,10 +671,19 @@ int Harness_ProcessIniFile(void) {
      int i;
      char path[1024];
  
@@ -1155,10 +2310,10 @@ index 47dda79..157198c 100644
  
      if (ini_parse(path, Harness_Ini_Callback, NULL) < 0) {
 diff --git a/src/harness/include/harness/config.h b/src/harness/include/harness/config.h
-index 3464244..fec9c81 100644
+index 3464244..0bc83f9 100644
 --- a/src/harness/include/harness/config.h
 +++ b/src/harness/include/harness/config.h
-@@ -51,6 +51,12 @@ typedef struct tHarness_game_config {
+@@ -51,6 +51,13 @@ typedef struct tHarness_game_config {
      int enable_diagnostics;
      float volume_multiplier;
      int start_full_screen;
@@ -1168,10 +2323,11 @@ index 3464244..fec9c81 100644
 +    float ped_distance; // local patch: pedestrian activation/draw distance; <0 = follow view distance, 0 = original (11)
 +    int msaa_samples; // local patch: OpenGL multisample anti-aliasing samples (0 = off)
 +    int widescreen; // local patch: 3dfx renderer fills wide windows with a wider 3D view (HUD stays 4:3)
++    int smooth_camera; // local patch: smooth the external camera at all speeds (0 = original)
      int gore_check;
      int sound_options;
  
-@@ -72,4 +78,8 @@ typedef struct tHarness_game_config {
+@@ -72,4 +79,12 @@ typedef struct tHarness_game_config {
  extern tHarness_game_info harness_game_info;
  extern tHarness_game_config harness_game_config;
  
@@ -1179,9 +2335,13 @@ index 3464244..fec9c81 100644
 +// wider than 4:3 (3dfx renderer only), else 1. Set by the platform whenever the window changes.
 +extern float harness_widescreen_factor;
 +
++// Local patch: depth buffer bits of the OpenGL window, as reported by the driver. 0 with the
++// software renderer, or if the platform does not report it.
++extern int harness_gl_depth_bits;
++
  #endif
 diff --git a/src/harness/platforms/sdl2.c b/src/harness/platforms/sdl2.c
-index c8fe416..c1edd02 100644
+index c8fe416..ac5e3d4 100644
 --- a/src/harness/platforms/sdl2.c
 +++ b/src/harness/platforms/sdl2.c
 @@ -19,7 +19,6 @@ static SDL_GLContext* gl_context;
@@ -1336,15 +2496,82 @@ index c8fe416..c1edd02 100644
  }
  
  static int SDL2_Harness_ShowErrorMessage(char* title, char* message) {
-@@ -243,6 +310,7 @@ static int SDL2_Harness_ShowErrorMessage(char* title, char* message) {
+@@ -241,8 +308,74 @@ static int SDL2_Harness_ShowErrorMessage(char* title, char* message) {
+     return 0;
+ }
  
++// Local patch: create the OpenGL window and its context with the given depth buffer size.
++// Returns 0, with no window left open, if the system cannot provide one.
++static int create_gl_window(const char* title, int window_pos, int window_width, int window_height, Uint32 flags, int depth_size) {
++    int msaa = harness_game_config.msaa_samples;
++
++    // SDL's defaults. Needed when this is the second attempt.
++    SDL2_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
++    SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
++    SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
++    SDL2_GL_SetAttribute(SDL_GL_DEPTH_SIZE, depth_size);
++
++    // Local patch: multisample anti-aliasing (Antialiasing in dethrace.ini). The game draws
++    // straight into the window's framebuffer, so asking for a multisampled one is enough.
++    if (msaa > 16) {
++        msaa = 16;
++    }
++    SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, msaa > 1);
++    SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, msaa > 1 ? msaa : 0);
++    window = SDL2_CreateWindow(title,
++        window_pos,
++        window_pos,
++        window_width, window_height,
++        flags);
++    while (window == NULL && msaa > 1) {
++        LOG_WARN3("No OpenGL window with %dx anti-aliasing: %s", msaa, SDL2_GetError());
++        msaa /= 2;
++        SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, msaa > 1);
++        SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, msaa > 1 ? msaa : 0);
++        window = SDL2_CreateWindow(title,
++            window_pos,
++            window_pos,
++            window_width, window_height,
++            flags);
++    }
++
++    if (window == NULL) {
++        return 0;
++    }
++
++    SDL2_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++    SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++    SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
++    gl_context = SDL2_GL_CreateContext(window);
++
++    if (gl_context == NULL) {
++        LOG_WARN2("Failed to create OpenGL core profile: %s. Trying OpenGLES...", SDL2_GetError());
++        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
++        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
++        gl_context = SDL2_GL_CreateContext(window);
++    }
++    if (gl_context == NULL) {
++        SDL2_DestroyWindow(window);
++        window = NULL;
++        return 0;
++    }
++    if (msaa > 1) {
++        int buffers = 0, samples = 0;
++        SDL2_GL_GetAttribute(SDL_GL_MULTISAMPLEBUFFERS, &buffers);
++        SDL2_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &samples);
++        fprintf(stderr, "Anti-aliasing: %dx MSAA requested, %dx active\n", msaa, buffers ? samples : 0);
++    }
++    return 1;
++}
++
  static void SDL2_Harness_CreateWindow(const char* title, int width, int height, tHarness_window_type window_type) {
      int window_width, window_height;
 +    int display, num_displays, window_pos;
      Uint32 extra_window_flags;
  
      render_width = width;
-@@ -261,18 +329,52 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -261,44 +394,45 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
          LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
      }
  
@@ -1366,49 +2593,45 @@ index c8fe416..c1edd02 100644
          extra_window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
      }
  
-     if (window_type == eWindow_type_opengl) {
-+        int msaa = harness_game_config.msaa_samples;
- 
-+        // Local patch: multisample anti-aliasing (Antialiasing in dethrace.ini). The game draws
-+        // straight into the window's framebuffer, so asking for a multisampled one is enough.
-+        if (msaa > 16) {
-+            msaa = 16;
-+        }
-+        if (msaa > 1) {
-+            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-+            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, msaa);
-+        }
-         window = SDL2_CreateWindow(title,
+-    if (window_type == eWindow_type_opengl) {
+-
+-        window = SDL2_CreateWindow(title,
 -            SDL_WINDOWPOS_CENTERED,
 -            SDL_WINDOWPOS_CENTERED,
-+            window_pos,
-+            window_pos,
-             window_width, window_height,
-             extra_window_flags | SDL_WINDOW_OPENGL);
-+        while (window == NULL && msaa > 1) {
-+            LOG_WARN3("No OpenGL window with %dx anti-aliasing: %s", msaa, SDL2_GetError());
-+            msaa /= 2;
-+            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, msaa > 1);
-+            SDL2_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, msaa > 1 ? msaa : 0);
-+            window = SDL2_CreateWindow(title,
-+                window_pos,
-+                window_pos,
-+                window_width, window_height,
-+                extra_window_flags | SDL_WINDOW_OPENGL);
-+        }
+-            window_width, window_height,
+-            extra_window_flags | SDL_WINDOW_OPENGL);
++    harness_gl_depth_bits = 0;
  
-         if (window == NULL) {
-             LOG_PANIC2("Failed to create window: %s", SDL2_GetError());
-@@ -293,12 +395,18 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
-         if (gl_context == NULL) {
-             LOG_PANIC2("Failed to create OpenGL context: %s", SDL2_GetError());
+-        if (window == NULL) {
+-            LOG_PANIC2("Failed to create window: %s", SDL2_GetError());
+-        }
+-
+-        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+-        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+-        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+-        gl_context = SDL2_GL_CreateContext(window);
+-
+-        if (gl_context == NULL) {
+-            LOG_WARN2("Failed to create OpenGL core profile: %s. Trying OpenGLES...", SDL2_GetError());
+-            SDL2_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+-            SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+-            SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+-            gl_context = SDL2_GL_CreateContext(window);
++    if (window_type == eWindow_type_opengl) {
++        // Local patch: ask for a 24-bit depth buffer, which the longer draw distance on clear
++        // tracks needs (see RenderAFrame). 16 bits remains the fallback.
++        if (!create_gl_window(title, window_pos, window_width, window_height, extra_window_flags | SDL_WINDOW_OPENGL, 24)) {
++            LOG_WARN2("No OpenGL window with a 24-bit depth buffer: %s. Trying 16-bit...", SDL2_GetError());
++            if (!create_gl_window(title, window_pos, window_width, window_height, extra_window_flags | SDL_WINDOW_OPENGL, 16)) {
++                LOG_PANIC2("Failed to create OpenGL window or context: %s", SDL2_GetError());
++            }
          }
-+        if (msaa > 1) {
-+            int buffers = 0, samples = 0;
-+            SDL2_GL_GetAttribute(SDL_GL_MULTISAMPLEBUFFERS, &buffers);
-+            SDL2_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &samples);
-+            fprintf(stderr, "Anti-aliasing: %dx MSAA requested, %dx active\n", msaa, buffers ? samples : 0);
-+        }
+-        if (gl_context == NULL) {
+-            LOG_PANIC2("Failed to create OpenGL context: %s", SDL2_GetError());
++        if (SDL2_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &harness_gl_depth_bits) != 0) {
++            harness_gl_depth_bits = 0;
+         }
++        fprintf(stderr, "OpenGL depth buffer: %d bits\n", harness_gl_depth_bits);
          SDL2_GL_SetSwapInterval(1);
  
      } else {
@@ -1420,7 +2643,7 @@ index c8fe416..c1edd02 100644
              window_width, window_height,
              extra_window_flags);
          if (window == NULL) {
-@@ -325,10 +433,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -325,10 +459,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
  
      SDL2_ShowCursor(SDL_DISABLE);
  
