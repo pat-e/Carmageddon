@@ -179,15 +179,16 @@ slots in the game.)
 ## Window / fullscreen
 
 The game starts **fullscreen** (`Windowed = 0`). Untick "Start in fullscreen" in the launcher
-to start in a **1280×960 window** instead (2× the game's 640×480). If that doesn't fit on your
-screen, it opens one step smaller automatically. Pick the start size under "Window size" in the
-launcher (1×, 1.5×, 2×, 3×), or set `WindowScale` in `dethrace.ini`. While playing:
+to start in a window instead — **1708×960** (16:9) by default with Widescreen + 3dfx enabled, or
+**1280×960** (4:3) when Widescreen or 3dfx is off. If that doesn't fit on your screen, it opens
+one step smaller automatically. Pick the start size under "Window size" in the launcher
+(1×, 1.5×, 2×, 3×), or set `WindowScale` in `dethrace.ini`. While playing:
 
-| Keys | Window size |
+| Keys | Window size (Widescreen + 3dfx / 4:3) |
 |---|---|
-| Ctrl+Alt+1 | 640×480 (1×) |
-| Ctrl+Alt+2 | 960×720 (1.5×) |
-| Ctrl+Alt+3 | 1280×960 (2×) |
+| Ctrl+Alt+1 | 854×480 / 640×480 (1×) |
+| Ctrl+Alt+2 | 1280×720 / 960×720 (1.5×) |
+| Ctrl+Alt+3 | 1708×960 / 1280×960 (2×) |
 | Alt+Enter | fullscreen on/off |
 
 You can also drag the window to any size.
@@ -299,7 +300,7 @@ both operating systems.
 | Setting | Launcher toggle | Meaning |
 |---|---|---|
 | `Windowed` | Start in fullscreen (inverted) | 1 = start in a window, 0 = start fullscreen |
-| `WindowScale` | Window size | Window = 640×480 × this (1, 1.5, 2, 3, …); default 2 |
+| `WindowScale` | Window size | Window height = 480 × this (1, 1.5, 2, 3, …; 16:9 with Widescreen + 3dfx, 4:3 otherwise); default 2 |
 | `Emulate3DFX` | 3dfx renderer | 1 = smooth OpenGL "3dfx" rendering, 0 = original software look |
 | `Widescreen` | Widescreen | 1 = 3D view fills wide windows/screens (default), 0 = 4:3 with black bars |
 | `Antialiasing` | Anti-aliasing | Smooth polygon edges with the 3dfx renderer: 0 = off, 2, 4 (default), 8 |
@@ -361,7 +362,8 @@ Carmageddon/
   2. Portable mode, on Linux and Windows: dethrace uses the `dethrace.ini` next to the program,
      and resolves relative game paths in it against the program's folder.
   3. Window size: `WindowScale` setting / `--window-scale=N` option (default 2), the
-     Ctrl+Alt+1/2/3 keys, and the 3dfx picture now follows size changes made by the program.
+     Ctrl+Alt+1/2/3 keys (16:9 with Widescreen + 3dfx, 4:3 otherwise), and the 3dfx picture now
+     follows size changes made by the program.
   4. Main-menu idle time: `MenuIdleTimeout` setting / `--menu-idle-timeout=N` (default 120 s,
      original 30 s).
   5. Pedestrian distance: `PedestrianDistance` setting / `--ped-distance=auto|original|N`
@@ -383,9 +385,10 @@ Carmageddon/
      - Keyboard: an undefined bit shift for the highest key codes.
   9. Widescreen: `Widescreen` setting / `--widescreen=0|1` (default on, 3dfx renderer). The
      main 3D view (and its shadow pass) is drawn across the full window width with a camera
-     aspect widened to match; the left-hand driver portrait (pratcam) and its border align
-     to the upper-left edge of the wide screen at their original proportions, while the rest
-     of the HUD and menus stay 4:3. Touches BRender's OpenGL driver
+     aspect widened to match; windowed mode opens at 16:9 so widescreen works without fullscreen;
+     the left-hand driver portrait (pratcam) and its border align to the upper-left edge of the
+     wide screen at their original proportions, while the rest of the HUD and menus stay 4:3
+     with mouse input mapped to the centered 4:3 viewport. Touches BRender's OpenGL driver
      (`lib/BRender-v1.3.2/drivers/glrend`, a git submodule, see below).
   10. Precise frame limiter: frames are scheduled on SDL's high-resolution counter. The
      original slept whole milliseconds and skipped short sleeps, so 120/144/240 were uneven or

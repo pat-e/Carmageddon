@@ -2341,7 +2341,7 @@ index 3464244..0bc83f9 100644
 +
  #endif
 diff --git a/src/harness/platforms/sdl2.c b/src/harness/platforms/sdl2.c
-index c8fe416..ac5e3d4 100644
+index c8fe416..d865d7e 100644
 --- a/src/harness/platforms/sdl2.c
 +++ b/src/harness/platforms/sdl2.c
 @@ -19,7 +19,6 @@ static SDL_GLContext* gl_context;
@@ -2361,7 +2361,7 @@ index c8fe416..ac5e3d4 100644
  
      vp_width = window_width;
      vp_height = window_height;
-@@ -97,8 +96,55 @@ static void calculate_viewport(int window_width, int window_height) {
+@@ -97,8 +96,56 @@ static void calculate_viewport(int window_width, int window_height) {
      }
      viewport.x = (window_width - vp_width) / 2;
      viewport.y = (window_height - vp_height) / 2;
@@ -2379,9 +2379,10 @@ index c8fe416..ac5e3d4 100644
 +}
 +
 +// Local patch: window size helper.
-+// The window is 640x480 (also for the 320x200 low-res mode) times a scale factor.
++// The window is 640x480 (also for the 320x200 low-res mode) times a scale factor. With `wide`
++// (widescreen 3dfx renderer) it is 16:9 at the same height, the width rounded up to an even number.
 +// If that does not fit on the display, the scale is reduced in 0.5 steps (minimum 1x).
-+static void scaled_window_size(int display, float scale, int* w, int* h) {
++static void scaled_window_size(int display, float scale, int wide, int* w, int* h) {
 +    SDL_Rect usable;
 +    int have_bounds;
 +
@@ -2390,8 +2391,8 @@ index c8fe416..ac5e3d4 100644
 +    }
 +    have_bounds = SDL2_GetDisplayUsableBounds(display < 0 ? 0 : display, &usable) == 0;
 +    for (;;) {
-+        *w = (int)(640 * scale + 0.5f);
 +        *h = (int)(480 * scale + 0.5f);
++        *w = wide ? (*h * 16 + 17) / 18 * 2 : (int)(640 * scale + 0.5f);
 +        // leave some room for the window frame and title bar
 +        if (!have_bounds || scale <= 1.0f || (*w + 16 <= usable.w && *h + 64 <= usable.h)) {
 +            break;
@@ -2403,7 +2404,7 @@ index c8fe416..ac5e3d4 100644
 +    }
 +}
 +
-+// Ctrl+Alt+1/2/3: resize the window to 1x / 1.5x / 2x of 640x480 (leaves fullscreen first)
++// Ctrl+Alt+1/2/3: resize the window to 1x / 1.5x / 2x (leaves fullscreen first)
 +static void set_window_scale(float scale) {
 +    int display, w, h;
 +
@@ -2411,7 +2412,7 @@ index c8fe416..ac5e3d4 100644
 +        SDL2_SetWindowFullscreen(window, 0);
 +    }
 +    display = SDL2_GetWindowDisplayIndex(window);
-+    scaled_window_size(display, scale, &w, &h);
++    scaled_window_size(display, scale, gl_context != NULL && harness_game_config.widescreen, &w, &h);
 +    SDL2_SetWindowSize(window, w, h);
 +    SDL2_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display < 0 ? 0 : display), SDL_WINDOWPOS_CENTERED_DISPLAY(display < 0 ? 0 : display));
 +    calculate_viewport(w, h);
@@ -2419,7 +2420,7 @@ index c8fe416..ac5e3d4 100644
  }
  
  static int SDL2_Harness_SetWindowPos(void* hWnd, int x, int y, int nWidth, int nHeight) {
-@@ -136,6 +182,14 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+@@ -136,6 +183,14 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
              if (event.key.windowID != SDL2_GetWindowID(window)) {
                  continue;
              }
@@ -2434,7 +2435,7 @@ index c8fe416..ac5e3d4 100644
              if (event.key.keysym.sym == SDLK_RETURN) {
                  if (event.key.type == SDL_KEYDOWN) {
                      if ((event.key.keysym.mod & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT | KMOD_GUI))) {
-@@ -157,15 +211,15 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+@@ -157,15 +212,15 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
              }
  
              if (event.type == SDL_KEYDOWN) {
@@ -2453,7 +2454,35 @@ index c8fe416..ac5e3d4 100644
                  calculate_viewport(event.window.data1, event.window.data2);
              }
              break;
-@@ -220,19 +274,32 @@ static int SDL2_Harness_GetMousePosition(int* pX, int* pY) {
+@@ -197,42 +252,54 @@ static int SDL2_Harness_GetMouseButtons(int* pButton1, int* pButton2) {
+ }
+ 
+ static int SDL2_Harness_GetMousePosition(int* pX, int* pY) {
+-    int window_width, window_height;
+     float lX, lY;
+ 
+     if (SDL2_GetMouseFocus() != window) {
+         return 0;
+     }
+-    SDL2_GetWindowSize(window, &window_width, &window_height);
+-
+     SDL2_GetMouseState(pX, pY);
+     if (renderer != NULL) {
+         // software renderer
+         SDL2_RenderWindowToLogical(renderer, *pX, *pY, &lX, &lY);
+     } else {
+         // hardware renderer
+-        // handle case where window is stretched larger than the pixel size
+-        lX = *pX * (640.0f / window_width);
+-        lY = *pY * (480.0f / window_height);
++        // the 2D picture (menus, cursor) fills the viewport only, not the bars or widescreen sides
++        lX = (*pX - viewport.x) / viewport.scale_x;
++        lY = (*pY - viewport.y) / viewport.scale_y;
++        lX = SDL_clamp(lX, 0, render_width - 1);
++        lY = SDL_clamp(lY, 0, render_height - 1);
+     }
+     *pX = (int)lX;
+     *pY = (int)lY;
      return 0;
  }
  
@@ -2571,7 +2600,7 @@ index c8fe416..ac5e3d4 100644
      Uint32 extra_window_flags;
  
      render_width = width;
-@@ -261,44 +394,45 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -261,44 +394,47 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
          LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
      }
  
@@ -2585,7 +2614,9 @@ index c8fe416..ac5e3d4 100644
 +
 +    // Local patch: scale the window (WindowScale in dethrace.ini, default 2 = 1280x960)
 +    if (window_width == 640 && window_height == 480) {
-+        scaled_window_size(display, harness_game_config.window_scale, &window_width, &window_height);
++        // gl_context does not exist yet, so go by the requested window type
++        scaled_window_size(display, harness_game_config.window_scale,
++            window_type == eWindow_type_opengl && harness_game_config.widescreen, &window_width, &window_height);
 +    }
 +
      extra_window_flags = SDL_WINDOW_RESIZABLE;
@@ -2600,8 +2631,7 @@ index c8fe416..ac5e3d4 100644
 -            SDL_WINDOWPOS_CENTERED,
 -            window_width, window_height,
 -            extra_window_flags | SDL_WINDOW_OPENGL);
-+    harness_gl_depth_bits = 0;
- 
+-
 -        if (window == NULL) {
 -            LOG_PANIC2("Failed to create window: %s", SDL2_GetError());
 -        }
@@ -2610,7 +2640,8 @@ index c8fe416..ac5e3d4 100644
 -        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 -        SDL2_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
 -        gl_context = SDL2_GL_CreateContext(window);
--
++    harness_gl_depth_bits = 0;
+ 
 -        if (gl_context == NULL) {
 -            LOG_WARN2("Failed to create OpenGL core profile: %s. Trying OpenGLES...", SDL2_GetError());
 -            SDL2_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -2643,7 +2674,7 @@ index c8fe416..ac5e3d4 100644
              window_width, window_height,
              extra_window_flags);
          if (window == NULL) {
-@@ -325,10 +459,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+@@ -325,10 +461,9 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
  
      SDL2_ShowCursor(SDL_DISABLE);
  
@@ -2651,6 +2682,8 @@ index c8fe416..ac5e3d4 100644
 -    viewport.y = 0;
 -    viewport.scale_x = 1;
 -    viewport.scale_y = 1;
++    // The size can differ from the requested one (fullscreen, window manager)
++    SDL2_GetWindowSize(window, &window_width, &window_height);
 +    calculate_viewport(window_width, window_height);
  }
  

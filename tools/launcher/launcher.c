@@ -1135,6 +1135,14 @@ static void check_data_ok(char data_ok[2]) {
     }
 }
 
+/* dethrace falls back to the software renderer for game data without the 3dfx files (same probe) */
+static int has_3dfx_assets(int game) {
+    char base[MAX_PATH_LEN], probe[MAX_PATH_LEN];
+    path_join(base, sizeof(base), g_root, GAMES[game].data_dir);
+    path_join(probe, sizeof(probe), base, "DATA/PIXELMAP/SMOKE.PIX");
+    return file_exists(probe);
+}
+
 /* ------------------------------------------------------------------------- */
 /* UI                                                                         */
 /* ------------------------------------------------------------------------- */
@@ -1224,6 +1232,8 @@ typedef struct {
 static const char* SCALE_LABELS[] = { "1x", "1.5x", "2x", "3x" };
 static const char* SCALE_VALUES[] = { "1", "1.5", "2", "3" };
 static const char* SCALE_SIZES[] = { "640 x 480", "960 x 720", "1280 x 960", "1920 x 1440" };
+/* Widescreen with the 3dfx renderer: 16:9 at the same heights (as dethrace's scaled_window_size) */
+static const char* SCALE_SIZES_WIDE[] = { "854 x 480", "1280 x 720", "1708 x 960", "2560 x 1440" };
 #define SCALE_COUNT 4
 
 static const char* FPS_LABELS[] = { "30", "60", "120", "144", "240", "Monitor" };
@@ -1621,7 +1631,10 @@ int main(int argc, char** argv) {
                     static const float rl[] = { 0.36f, 0.64f };
                     nk_layout_row(ctx, NK_DYNAMIC, 22, 2, rl);
                     nk_label(ctx, "Window size", NK_TEXT_LEFT);
-                    snprintf(hint, sizeof(hint), "%s pixels", SCALE_SIZES[settings.scale_index]);
+                    /* Hires does not matter here: the 3dfx renderer always runs at 640x480. */
+                    snprintf(hint, sizeof(hint), "%s pixels",
+                        (settings.widescreen && settings.emulate3dfx && has_3dfx_assets(g_game) ? SCALE_SIZES_WIDE
+                                                                                                : SCALE_SIZES)[settings.scale_index]);
                     small_label(ctx, hint, COL_GREY);
                     nk_layout_row_dynamic(ctx, 28, SCALE_COUNT);
                     for (k = 0; k < SCALE_COUNT; k++) {
